@@ -1,10 +1,11 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net8.0-windows10.0.17763.0</TargetFramework>
+    <TargetFramework>net8.0-windows</TargetFramework>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <SelfContained>true</SelfContained>
     <UseWindowsForms>true</UseWindowsForms>
+    <UseWPF>false</UseWPF>
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -16,6 +17,9 @@
     <PublishSingleFile>false</PublishSingleFile>
     <PublishTrimmed>false</PublishTrimmed>
     <InvariantGlobalization>true</InvariantGlobalization>
+    <SatelliteResourceLanguages>zh-Hans</SatelliteResourceLanguages>
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
   </PropertyGroup>
 
   <ItemGroup>
@@ -30,6 +34,31 @@
   <Target Name="RemoveUnusedWebView2WpfReference" BeforeTargets="ResolveAssemblyReferences">
     <ItemGroup>
       <Reference Remove="@(Reference)" Condition="'%(Reference.Filename)' == 'Microsoft.Web.WebView2.Wpf'" />
+    </ItemGroup>
+  </Target>
+  <!-- Self-contained UseWindowsForms pulls the entire WindowsDesktop runtime pack
+       including WPF (~55 MB) and WinForms Designer assemblies. Strip strictly
+       unused WPF/Design runtime binaries at publish time while retaining every
+       WinForms, CoreCLR, WindowsBase and WebView2 runtime dependency. -->
+  <Target Name="PruneUnusedWpfRuntimeFiles" AfterTargets="ComputeFilesToPublish">
+    <ItemGroup>
+      <_UnusedWpfPublishFiles Include="@(ResolvedFileToPublish)" Condition="
+        $([System.String]::Copy('%(Filename)').StartsWith('PresentationFramework', System.StringComparison.OrdinalIgnoreCase)) or
+        $([System.String]::Copy('%(Filename)').StartsWith('PresentationCore', System.StringComparison.OrdinalIgnoreCase)) or
+        $([System.String]::Copy('%(Filename)').StartsWith('PresentationUI', System.StringComparison.OrdinalIgnoreCase)) or
+        $([System.String]::Copy('%(Filename)').StartsWith('PresentationNative', System.StringComparison.OrdinalIgnoreCase)) or
+        $([System.String]::Copy('%(Filename)').StartsWith('ReachFramework', System.StringComparison.OrdinalIgnoreCase)) or
+        $([System.String]::Copy('%(Filename)').StartsWith('System.Windows.Presentation', System.StringComparison.OrdinalIgnoreCase)) or
+        $([System.String]::Copy('%(Filename)').StartsWith('System.Windows.Input.Manipulations', System.StringComparison.OrdinalIgnoreCase)) or
+        $([System.String]::Copy('%(Filename)').StartsWith('System.Windows.Controls.Ribbon', System.StringComparison.OrdinalIgnoreCase)) or
+        $([System.String]::Copy('%(Filename)').StartsWith('System.Printing', System.StringComparison.OrdinalIgnoreCase)) or
+        $([System.String]::Copy('%(Filename)').StartsWith('DirectWriteForwarder', System.StringComparison.OrdinalIgnoreCase)) or
+        $([System.String]::Copy('%(Filename)').StartsWith('System.Windows.Forms.Design', System.StringComparison.OrdinalIgnoreCase)) or
+        '%(Filename)' == 'wpfgfx_cor3' or
+        '%(Filename)' == 'PenImc_cor3' or
+        '%(Filename)' == 'D3DCompiler_47_cor3' or
+        '%(Filename)' == 'Microsoft.Web.WebView2.Wpf'" />
+      <ResolvedFileToPublish Remove="@(_UnusedWpfPublishFiles)" />
     </ItemGroup>
   </Target>
 </Project>

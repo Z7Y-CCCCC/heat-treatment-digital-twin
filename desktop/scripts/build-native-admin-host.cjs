@@ -3,6 +3,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { createTreeManifest, verifyFileManifest } = require('./runtime-cache.cjs');
+const { publishDirectory } = require('../directoryPublish.cjs');
 
 const desktopDir = path.resolve(__dirname, '..');
 const projectDir = path.resolve(desktopDir, '..');
@@ -43,6 +44,7 @@ function inputFingerprint() {
     return hash.digest('hex');
 }
 
+async function main() {
 if (!fs.existsSync(hostProject)) throw new Error(`内嵌后台宿主项目不存在：${hostProject}`);
 fs.mkdirSync(outputDirectory, { recursive: true });
 const fingerprint = inputFingerprint();
@@ -54,34 +56,42 @@ if (process.env.DESKTOP_FORCE_ADMIN_REBUILD !== 'true' && cached?.fingerprint ==
     process.exit(0);
 }
 
-const result = spawnSync('dotnet', [
-    'publish', hostProject,
-    '--configuration', 'Release',
-    '--runtime', 'win-x64',
-    '--self-contained', 'true',
-    '--output', outputDirectory
-], {
-    cwd: projectDir,
-    windowsHide: true,
-    stdio: 'inherit'
-});
+const stagingDir = path.join(path.dirname(outputDirectory), `.admin-host.preparing-${process.pid}-${Date.now()}`);
+fs.mkdirSync(stagingDir, { recursive: true });
+try {
+    const result = spawnSync('dotnet', [
+        'publish', hostProject,
+        '--configuration', 'Release',
+        '--runtime', 'win-x64',
+        '--self-contained', 'true',
+        '--output', stagingDir
+    ], {
+        cwd: projectDir,
+        windowsHide: true,
+        stdio: 'inherit'
+    });
 
-if (result.error) throw result.error;
-if (result.status !== 0) {
-    throw new Error(`内嵌后台宿主构建失败（退出码 ${result.status}）`);
-}
+    if (result.error) throw result.error;
+    if (result.status !== 0) {
+        throw new Error(`内嵌后台宿主构建失败（退出码 ${result.status}）`);
+    }
 
-for (const required of [
-    executable,
-    path.join(outputDirectory, 'Microsoft.Web.WebView2.Core.dll'),
-    path.join(outputDirectory, 'Microsoft.Web.WebView2.WinForms.dll'),
-    path.join(outputDirectory, 'WebView2Loader.dll')
-]) {
-    if (!fs.existsSync(required)) throw new Error(`内嵌后台宿主缺少产物：${required}`);
+    for (const required of [
+        path.join(stagingDir, 'HeatTreatmentAdminHost.exe'),
+        path.join(stagingDir, 'Microsoft.Web.WebView2.Core.dll'),
+        path.join(stagingDir, 'Microsoft.Web.WebView2.WinForms.dll'),
+        path.join(stagingDir, 'WebView2Loader.dll')
+    ]) {
+        if (!fs.existsSync(required)) throw new Error(`内嵌后台宿主缺少产物：${required}`);
+    }
+
+    require('../uiOriginRecovery.cjs').writeUiOriginRecoveryMarker(stagingDir);
+    await publishDirectory(stagingDir, outputDirectory);
+} finally {
+    try { fs.rmSync(stagingDir, { recursive: true, force: true }); } catch { /* ignore */ }
 }
 
 console.log(`Unity 内嵌后台宿主已生成：${executable}`);
-require('../uiOriginRecovery.cjs').writeUiOriginRecoveryMarker(outputDirectory);
 // Include restored NuGet state in the fingerprint written after publish.
 fs.mkdirSync(path.dirname(cacheFile), { recursive: true });
 fs.writeFileSync(cacheFile, JSON.stringify({
@@ -89,3 +99,9 @@ fs.writeFileSync(cacheFile, JSON.stringify({
     // Never hash the success marker into its own manifest.
     files: createTreeManifest(outputDirectory, [path.relative(outputDirectory, cacheFile).split(path.sep).join('/')])
 }, null, 2));
+}
+
+main().catch(error => {
+    console.error(error);
+    process.exitCode = 1;
+});

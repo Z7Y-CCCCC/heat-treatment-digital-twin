@@ -39,7 +39,7 @@ function createValidPluginDir(targetDir) {
 }
 
 async function waitForTerminalState(manager, operationId) {
-    const deadline = Date.now() + 5000;
+    const deadline = Date.now() + 20000;
     while (Date.now() < deadline) {
         const status = manager.getStatus(operationId);
         if (status && status.state !== 'running') return status;

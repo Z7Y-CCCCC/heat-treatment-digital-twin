@@ -111,7 +111,7 @@ function readFfmpegNotice() {
     const licensePath = path.join(ffmpegDirectory, 'LICENSE.txt');
     const sourcePath = path.join(ffmpegDirectory, 'SOURCE.txt');
     if (![metadataPath, licensePath, sourcePath].every(filename => fs.existsSync(filename))) {
-        throw new Error('缺少 FFmpeg 许可证资源，请先运行 npm run prepare:ffmpeg');
+        return null;
     }
     return {
         metadata: JSON.parse(fs.readFileSync(metadataPath, 'utf8')),
@@ -152,20 +152,26 @@ const lines = [
     mysqlLicense,
     '----- END MYSQL UPSTREAM LICENSE TEXT -----',
     '',
-    `${ffmpeg.metadata.name} ${ffmpeg.metadata.version}`,
-    `License: ${ffmpeg.metadata.license}`,
-    `Distribution: ${ffmpeg.metadata.distribution}`,
-    `Binary release: ${ffmpeg.metadata.downloadUrl}`,
-    `Build scripts: ${ffmpeg.metadata.buildScriptsUrl}`,
-    `Corresponding source: ${ffmpeg.metadata.ffmpegSourceUrl}`,
-    `Archive SHA-256: ${ffmpeg.metadata.archiveSha256}`,
-    '',
-    ffmpeg.sourceText,
-    '',
-    '----- BEGIN FFMPEG LGPL LICENSE TEXT -----',
-    ffmpeg.licenseText,
-    '----- END FFMPEG LGPL LICENSE TEXT -----',
-    '',
+    ...(ffmpeg ? [
+        `${ffmpeg.metadata.name} ${ffmpeg.metadata.version}`,
+        `License: ${ffmpeg.metadata.license}`,
+        `Distribution: ${ffmpeg.metadata.distribution}`,
+        `Binary release: ${ffmpeg.metadata.downloadUrl}`,
+        `Build scripts: ${ffmpeg.metadata.buildScriptsUrl}`,
+        `Corresponding source: ${ffmpeg.metadata.ffmpegSourceUrl}`,
+        `Archive SHA-256: ${ffmpeg.metadata.archiveSha256}`,
+        '',
+        ffmpeg.sourceText,
+        '',
+        '----- BEGIN FFMPEG LGPL LICENSE TEXT -----',
+        ffmpeg.licenseText,
+        '----- END FFMPEG LGPL LICENSE TEXT -----',
+        ''
+    ] : [
+        'FFmpeg (optional LAN screen-cast plugin)',
+        'Distributed separately via plugins/screen-cast-plugin.zip with its own LGPL LICENSE.txt and SOURCE.txt.',
+        ''
+    ]),
     'INSTALLED PRODUCTION PACKAGES',
     '-----------------------------',
     '',
