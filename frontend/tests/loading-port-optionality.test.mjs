@@ -155,8 +155,7 @@ test('existing acceptance and publishing checks do not introduce a mandatory por
   const sources = await Promise.all([
     '../../backend/routes/acceptanceReport.js',
     '../../backend/services/dashboardDocuments.js',
-    '../../backend/services/projectBundle.js',
-    '../src/views/admin/components/AdminHelpGuide.vue'
+    '../../backend/services/projectBundle.js'
   ].map(file => readFile(new URL(file, import.meta.url), 'utf8')))
   for (const source of sources) assert.doesNotMatch(source, /(?:require|validate|check|mandatory|必填|必须)[^\n]*(?:loadingPorts|loadingPortOverrides)/i)
   const configurationChecks = sources[0].match(/const configurationChecks = (\[[^\n]+\])/)

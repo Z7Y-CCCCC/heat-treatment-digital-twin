@@ -59,11 +59,11 @@ test('device form removes the unfinished template selector without clearing lega
   assert.match(panel, /buildDevicePayloadForSave\(\{ \.\.\.editingDevice,/)
 })
 
-test('header removes the long title and ends with an accessible icon-only lock followed by the guide', async () => {
+test('header removes the long title and help guide, ending with an accessible icon-only lock', async () => {
   const panel = await source('../src/views/AdminPanel.vue')
   const header = panel.slice(panel.indexOf('<header class="admin-header"'), panel.indexOf('</header>', panel.indexOf('<header class="admin-header"')))
-  assert.doesNotMatch(header, /数字孪生后台配置管理|<h1/)
-  assert.match(header, /<AdminConnectionStatus[\s\S]*:summary="deviceConnectionSummary"[\s\S]*class="admin-lock-button" aria-label="立即锁定"[\s\S]*<AdminHelpGuide[^>]*\/\s*>\s*<\/div>\s*$/)
+  assert.doesNotMatch(header, /数字孪生后台配置管理|<h1|AdminHelpGuide/)
+  assert.match(header, /<AdminConnectionStatus[\s\S]*:summary="deviceConnectionSummary"[\s\S]*class="admin-lock-button" aria-label="立即锁定"[\s\S]*<\/button>\s*<\/div>\s*$/)
   const lock = header.match(/<button[^>]*class="admin-lock-button"[\s\S]*?<\/button>/)?.[0]
   assert.ok(lock)
   assert.match(lock, /@click="lockAdmin"/)
@@ -72,15 +72,11 @@ test('header removes the long title and ends with an accessible icon-only lock f
   assert.match(panel, /\.admin-lock-button\s*\{[^}]*width: 36px; height: 36px; padding: 0/)
 })
 
-test('header omits the configuration-order strip but retains connection, reading, locking and help navigation', async () => {
+test('header omits the configuration-order strip and retired help guide while retaining connection, reading, and locking', async () => {
   const panel = await source('../src/views/AdminPanel.vue')
-  assert.doesNotMatch(panel, /adminSetupFlow|admin-setup-flow|admin-setup-step|推荐配置顺序|配置顺序/)
+  assert.doesNotMatch(panel, /adminSetupFlow|admin-setup-flow|admin-setup-step|推荐配置顺序|配置顺序|AdminHelpGuide|openAdminSetupStep/)
   const header = panel.slice(panel.indexOf('<header class="admin-header"'), panel.indexOf('</header>', panel.indexOf('<header class="admin-header"')))
-  assert.match(header, /<AdminConnectionStatus[\s\S]*<AdminReadingSettings\s*\/>[\s\S]*@click="lockAdmin"[\s\S]*<AdminHelpGuide @navigate="openAdminSetupStep"/)
-  const navigate = panel.slice(panel.indexOf('async function openAdminSetupStep(step)'), panel.indexOf('</script>', panel.indexOf('async function openAdminSetupStep(step)')))
-  assert.match(navigate, /canSelectTab\(step\.tab\)/)
-  assert.match(navigate, /canAdminPage\(`settings\.\$\{step\.settingsSubpage\}`\)/)
-  assert.match(navigate, /selectAdminTab\(step\.tab\)/)
+  assert.match(header, /<AdminConnectionStatus[\s\S]*<AdminReadingSettings\s*\/>[\s\S]*@click="lockAdmin"/)
 })
 
 test('live animation hierarchy target is rendered at the page-heading right and only for live mode', async () => {

@@ -18,6 +18,11 @@ const { state, busy, error, selectedId, selected, activeId, phase, load, search,
         <button type="button" class="cast-stop" :disabled="Boolean(busy)" @click="stop">{{ busy === 'stop' ? '停止中…' : '停止' }}</button>
         <button v-if="state.session?.state === 'reconnect_failed'" class="cast-retry" :disabled="Boolean(busy)" @click="retry">重新连接</button>
       </section>
+      <div v-if="state.loaded && !state.encoderReady && !state.casting" class="cast-empty" role="status">
+        <strong>电视投屏插件未安装</strong>
+        <small>请在后台「系统设置 → 扩展插件」中安装局域网电视投屏插件后再使用</small>
+      </div>
+      <template v-else>
       <div class="cast-list-heading"><span>选择电视</span><button type="button" :disabled="Boolean(busy)" @click="search">{{ busy === 'search' ? '搜索中…' : '重新搜索' }}</button></div>
       <div v-if="!state.loaded && !error" class="cast-empty" role="status">正在读取投屏服务…</div>
       <div v-else-if="!state.devices.length && !error" class="cast-empty" role="status"><span class="cast-radar" aria-hidden="true">◉</span><strong>{{ busy === 'search' ? '正在搜索电视' : '未发现电视' }}</strong><small>电视连接同一网络，开启 DLNA 后重试</small></div>
@@ -25,6 +30,7 @@ const { state, busy, error, selectedId, selected, activeId, phase, load, search,
         <li v-for="device in state.devices" :key="device.id"><button type="button" :class="{ selected: selectedId === device.id, active: activeId === device.id, remembered: device.remembered }" :disabled="Boolean(busy) || activeId === device.id" :aria-pressed="selectedId === device.id" @click="selectedId = device.id"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></svg><span><strong>{{ device.name || device.modelName || '电视' }} <em v-if="device.remembered" class="cast-history-label">投过</em></strong><small>{{ device.available === false ? '待发现' : device.address || device.modelName }}</small></span><i>{{ activeId === device.id ? '投屏中' : selectedId === device.id ? '✓' : '›' }}</i></button></li>
       </ul>
       <div v-if="selected" class="cast-confirm"><small>将当前大屏投送至</small><strong>{{ selected.name || selected.modelName || '电视' }}</strong><button class="cast-start" type="button" :disabled="Boolean(busy) || !state.encoderReady" @click="start">{{ busy === 'start' ? '正在连接…' : selected.available === false ? '查找并连接' : state.casting ? '切换到这台电视' : '开始投屏' }}</button><small v-if="!state.encoderReady">投屏编码器未就绪</small></div>
+      </template>
       <div v-if="error" class="cast-error" role="alert"><span>{{ error }}</span><button type="button" :disabled="Boolean(busy)" @click="load">重试</button></div>
     </template>
   </section>

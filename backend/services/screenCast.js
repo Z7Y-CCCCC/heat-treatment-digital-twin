@@ -21,6 +21,11 @@ const crypto = require('crypto');
 
 const dlna = require('./dlnaClient');
 const { ipv4ToLong, isPrivateIpv4, listLanIpv4Interfaces } = require('../utils/lanNetwork');
+const {
+    resolveScreenCastPluginDir,
+    isScreenCastPluginMode,
+    readInstalledScreenCastPlugin
+} = require('../../shared/screenCastPluginPaths.cjs');
 
 const DEFAULT_STREAM_PORT = 8788;
 const STREAM_TITLE = '热处理数字孪生大屏';
@@ -360,8 +365,14 @@ foreach ($value in ($env:CAST_WINDOW_RECORDS -split ';')) {
 const WINDOW_RESTORE_SCRIPT_BASE64 = Buffer.from(WINDOW_RESTORE_SCRIPT, 'utf16le').toString('base64');
 
 function candidateFfmpegPaths() {
+    const pluginMode = isScreenCastPluginMode();
+    const installedPlugin = readInstalledScreenCastPlugin(resolveScreenCastPluginDir());
+    if (pluginMode) {
+        return installedPlugin.installed ? [installedPlugin.ffmpegPath] : [];
+    }
     const root = path.resolve(__dirname, '..', '..');
     return [
+        installedPlugin.installed ? installedPlugin.ffmpegPath : '',
         process.env.FFMPEG_PATH,
         path.join(root, 'desktop', 'resources', 'ffmpeg', 'ffmpeg.exe'),
         path.join(root, 'backend', 'vendor', 'ffmpeg', 'ffmpeg.exe'),
@@ -737,10 +748,18 @@ class ScreenCastService {
     }
 
     async resolveFfmpeg({ force = false } = {}) {
+        const pluginMode = isScreenCastPluginMode();
+        if (this.ffmpegPath && path.dirname(this.ffmpegPath) !== '.' && !fs.existsSync(this.ffmpegPath)) {
+            this.ffmpegPath = '';
+            this.ffmpegVersion = '';
+            this.ffmpegChecked = false;
+        }
+        const pluginJustInstalled = pluginMode && !this.ffmpegPath
+            && readInstalledScreenCastPlugin(resolveScreenCastPluginDir()).installed;
         if (this.ffmpegPath && !force) return this.ffmpegPath;
-        // 开发时把 FFmpeg 放进目录后无需重启后端；失败结果只缓存几秒。
+        // 开发时把 FFmpeg 放进目录或用户刚安装投屏插件后无需重启后端；失败结果只缓存几秒。
         const missingRetryDue = !this.ffmpegPath && Date.now() - this.ffmpegCheckedAt >= 5000;
-        if (this.ffmpegChecked && !force && !missingRetryDue) return this.ffmpegPath;
+        if (this.ffmpegChecked && !force && !missingRetryDue && !pluginJustInstalled) return this.ffmpegPath;
         if (this.ffmpegProbePromise) return this.ffmpegProbePromise;
 
         this.ffmpegProbePromise = (async () => {
@@ -760,7 +779,9 @@ class ScreenCastService {
                 if (probe.executable && probe.reason) this.ffmpegProbeError = probe.reason;
             }
             if (!this.ffmpegPath && !this.ffmpegProbeError) {
-                this.ffmpegProbeError = '没有在程序资源目录或系统 PATH 中找到 ffmpeg';
+                this.ffmpegProbeError = pluginMode
+                    ? '局域网电视投屏插件未安装（缺少 FFmpeg 编码器）'
+                    : '没有在程序资源目录或系统 PATH 中找到 ffmpeg';
             }
             this.ffmpegChecked = true;
             this.ffmpegCheckedAt = Date.now();
@@ -1156,7 +1177,10 @@ class ScreenCastService {
     }
 
     status() {
+        const pluginMode = isScreenCastPluginMode();
         return {
+            pluginMode,
+            pluginInstalled: Boolean(this.ffmpegPath),
             ffmpegChecked: this.ffmpegChecked,
             ffmpegChecking: Boolean(this.ffmpegProbePromise),
             ffmpegAvailable: Boolean(this.ffmpegPath),

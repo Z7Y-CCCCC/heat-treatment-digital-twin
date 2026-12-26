@@ -76,13 +76,13 @@ import FactoryLocationSettings from './admin/components/FactoryLocationSettings.
 import UnifiedDashboardDesigner from './admin/components/UnifiedDashboardDesigner.vue'
 import AdminWindowChrome from './admin/components/AdminWindowChrome.vue'
 import AdminSecuritySettings from './admin/components/AdminSecuritySettings.vue'
+import ExtensionPluginsPanel from './admin/components/ExtensionPluginsPanel.vue'
 import ProjectMigrationSettings from './admin/components/ProjectMigrationSettings.vue'
 import ModelAssetTransfer from './admin/components/ModelAssetTransfer.vue'
 import PointDeviceSelect from './admin/components/PointDeviceSelect.vue'
 import DeviceModelHoverPreview from './admin/components/DeviceModelHoverPreview.vue'
 import DeviceManagementBrowser from './admin/components/DeviceManagementBrowser.vue'
 import PlatformUsersSettings from './admin/components/PlatformUsersSettings.vue'
-import AdminHelpGuide from './admin/components/AdminHelpGuide.vue'
 import MobileDeviceMotion from './admin/components/MobileDeviceMotion.vue'
 import ModelTransferSequence from './admin/components/ModelTransferSequence.vue'
 import LineEquipmentSequence from './admin/components/LineEquipmentSequence.vue'
@@ -5203,21 +5203,6 @@ const visibleFactoryTabs = computed(() => factoryTabs.value.filter(tab => canSel
 function savePointsPage() {
     return saveAllPoints()
 }
-
-async function openAdminSetupStep(step) {
-    if (!step?.tab || !canSelectTab(step.tab)
-        || step.settingsSubpage && !canAdminPage(`settings.${step.settingsSubpage}`)
-        || step.platformSubpage && !canAdminPage(`platform.${step.platformSubpage}`)) return
-    if (factoryTabKeys.value.includes(step.tab)) isFactoryMenuOpen.value = true
-    if (step.settingsSubpage) settingsSubpage.value = step.settingsSubpage
-    if (step.platformSubpage) platformSubpage.value = step.platformSubpage
-    selectAdminTab(step.tab)
-    await nextTick()
-    adminContentRef.value?.scrollTo({ top: 0, behavior: 'smooth' })
-    if (step.tab === 'platform' && step.platformSubpage === 'designer') {
-        requestAnimationFrame(() => window.dispatchEvent(new Event('resize')))
-    }
-}
 </script>
 
 <template>
@@ -5264,7 +5249,6 @@ async function openAdminSetupStep(step) {
                 <button type="button" class="admin-lock-button" aria-label="立即锁定" :title="`立即锁定 · ${adminSession.idleTimeoutMinutes} 分钟无操作后自动锁定；离开前请先保存`" @click="lockAdmin">
                     <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3"/></svg>
                 </button>
-                <AdminHelpGuide @navigate="openAdminSetupStep" />
             </div>
         </header>
 
@@ -5935,13 +5919,14 @@ async function openAdminSetupStep(step) {
                         <span v-if="selectedWorkshopEditor" class="workshop-current-chip">当前：{{ selectedWorkshopEditor.name }}</span>
                     </div>
 
-                    <nav class="workshop-step-nav" aria-label="车间配置步骤">
+                    <nav v-sliding-pill class="workshop-step-nav" aria-label="车间配置步骤">
                         <button
                             v-for="step in workshopManagementSteps"
                             :key="step.key"
                             type="button"
                             :class="{ active: workshopManagementStep === step.key }"
                             :disabled="step.key !== 'list' && !selectedWorkshopEditor"
+                            :title="step.description"
                             @click="selectWorkshopManagementStep(step.key)"
                         >
                             <span class="workshop-step-number">{{ step.number }}</span>
@@ -6256,7 +6241,7 @@ async function openAdminSetupStep(step) {
                             </label>
                         </div>
                         <div class="motion-workspace-toolbar">
-                        <nav class="motion-workspace-modes" aria-label="动作动画模式">
+                        <nav class="motion-workspace-modes" v-sliding-pill aria-label="动作动画模式">
                             <button type="button" :class="{ active: motionWorkspaceMode === 'live' }" :aria-pressed="motionWorkspaceMode === 'live'" @click="changeMotionWorkspace('live')">实时联动</button>
                             <button type="button" :class="{ active: motionWorkspaceMode === 'parts' }" :aria-pressed="motionWorkspaceMode === 'parts'" @click="changeMotionWorkspace('parts')">部件动作</button>
                             <button type="button" :class="{ active: motionWorkspaceMode === 'transfer' }" :aria-pressed="motionWorkspaceMode === 'transfer'" @click="changeMotionWorkspace('transfer')">设备联动</button>
@@ -6278,7 +6263,7 @@ async function openAdminSetupStep(step) {
                     </template>
 
                     <div v-if="activeTab === 'models'" class="secondary-page-nav-shell model-step-nav-shell">
-                        <nav class="secondary-page-nav" aria-label="模型库操作步骤">
+                        <nav v-sliding-pill class="secondary-page-nav" aria-label="模型库操作步骤">
                             <button
                                 v-for="(step, index) in MODEL_LIBRARY_STEPS"
                                 :key="step.key"
@@ -6287,6 +6272,7 @@ async function openAdminSetupStep(step) {
                                 :class="{ active: modelLibraryStep === step.key }"
                                 :disabled="!modelLibraryStepAvailable(step.key)"
                                 :aria-current="modelLibraryStep === step.key ? 'step' : undefined"
+                                :title="step.description"
                                 @click="selectModelLibraryStep(step.key)"
                             >
                                 <span class="secondary-page-number">{{ String(index + 1).padStart(2, '0') }}</span>
@@ -6466,7 +6452,7 @@ async function openAdminSetupStep(step) {
                     <p class="desc">配置画面、地图、加载画面与场景光效。</p>
 
                     <div class="secondary-page-nav-shell">
-                        <nav class="secondary-page-nav" aria-label="画面组件设置分类">
+                        <nav v-sliding-pill class="secondary-page-nav" aria-label="画面组件设置分类">
                             <button
                                 v-for="(item, index) in visiblePlatformSubpages"
                                 :key="item.key"
@@ -6474,6 +6460,7 @@ async function openAdminSetupStep(step) {
                                 class="secondary-page-nav-item"
                                 :class="{ active: platformSubpage === item.key }"
                                 :aria-current="platformSubpage === item.key ? 'page' : undefined"
+                                :title="item.description"
                                 @click="selectPlatformSubpage(item.key)"
                             >
                                 <span class="secondary-page-number">{{ String(index + 1).padStart(2, '0') }}</span>
@@ -7116,10 +7103,10 @@ async function openAdminSetupStep(step) {
                 <!-- ======== 系统设置 ======== -->
                 <div v-if="activeTab === 'settings'" class="tab-content">
                     <h2>系统设置</h2>
-                    <p class="desc">配置运行和系统维护；数据源、数据表与点位配置已统一到数据中心。</p>
+                    <p class="desc">按需管理扩展插件、运行与系统维护；数据源、数据表与点位配置位于数据中心。</p>
 
                     <div class="secondary-page-nav-shell">
-                        <nav class="secondary-page-nav" aria-label="系统设置分类">
+                        <nav v-sliding-pill class="secondary-page-nav" aria-label="系统设置分类">
                             <button
                                 v-for="(item, index) in visibleSettingsSubpages"
                                 :key="item.key"
@@ -7127,6 +7114,7 @@ async function openAdminSetupStep(step) {
                                 class="secondary-page-nav-item"
                                 :class="{ active: settingsSubpage === item.key }"
                                 :aria-current="settingsSubpage === item.key ? 'page' : undefined"
+                                :title="item.description"
                                 @click="selectSettingsSubpage(item.key)"
                             >
                                 <span class="secondary-page-number">{{ String(index + 1).padStart(2, '0') }}</span>
@@ -7139,10 +7127,20 @@ async function openAdminSetupStep(step) {
                         </nav>
                     </div>
 
+                    <ExtensionPluginsPanel
+                        v-if="settingsSubpage === 'plugins'"
+                        :confirm="confirm"
+                        @open-collector="selectSettingsSubpage('data')"
+                        @open-cast="selectSettingsSubpage('runtime')"
+                        @cast-changed="loadCastDevices"
+                        @collector-changed="loadEngineStatus"
+                    />
+
                     <AdminSecuritySettings v-if="settingsSubpage === 'security' && adminSession.permissions.manageUsers" />
 
                     <ProjectMigrationSettings v-if="settingsSubpage === 'migration' && canAdminPage('settings.migration')" />
 
+                    <template v-if="false">
                     <!-- 引擎运行状态 -->
                     <div v-if="!['migration', 'database', 'data'].includes(settingsSubpage)" class="engine-status-card" :class="'status-' + engineStatus.plcStatus?.status">
                         <div class="engine-status-header">
@@ -7156,6 +7154,7 @@ async function openAdminSetupStep(step) {
                             <span v-if="engineStatus.collectorStatus?.lastFrameAt">最近帧：{{ new Date(engineStatus.collectorStatus.lastFrameAt).toLocaleTimeString() }}</span>
                         </div>
                     </div>
+                    </template>
 
                     <div v-show="settingsSubpage === 'license'" class="settings-section secondary-page-panel license-settings-panel">
                         <div class="license-heading-row">
@@ -7566,10 +7565,10 @@ async function openAdminSetupStep(step) {
                             <section class="cast-device-panel">
                                 <div class="cast-panel-heading">
                                     <div>
-                                        <strong>局域网电视</strong>
-                                        <p>电脑与电视连接同一路由器后，可直接搜索支持 DLNA / 多屏互动的电视并投送 Unity 大屏。</p>
+                                        <strong>局域网电视投屏</strong>
+                                        <p>电脑与电视连接同一路由器后，可搜索支持 DLNA / 多屏互动的电视并无线投送实时大屏。</p>
                                     </div>
-                                    <div class="cast-panel-actions">
+                                    <div v-if="!(castState.loaded && castState.ffmpegChecked && !castState.ffmpegAvailable)" class="cast-panel-actions">
                                         <span class="runtime-badge" :class="castState.casting ? 'is-supported' : 'is-muted'">
                                             {{ castState.casting ? `投屏中 · ${castingDeviceName}` : (!castState.loaded ? '正在检测投屏服务' : `待机 · ${castState.devices.filter(device => device.available !== false).length} 台可投`) }}
                                         </span>
@@ -7584,6 +7583,20 @@ async function openAdminSetupStep(step) {
                                     </div>
                                 </div>
 
+                                <div v-if="castState.loaded && castState.ffmpegChecked && !castState.ffmpegAvailable" class="cast-plugin-uninstalled" role="status">
+                                    <div>
+                                        <strong>局域网电视投屏插件未安装</strong>
+                                        <p>无线电视投屏已拆分为按需离线插件（约 158 MB），平时不占用主程序体积；需要时可一键安装，无需管理员权限与重启。</p>
+                                    </div>
+                                    <button
+                                        v-if="canAdminPage('settings.plugins')"
+                                        class="btn btn-primary btn-small"
+                                        type="button"
+                                        @click="selectSettingsSubpage('plugins')"
+                                    >前往扩展插件安装</button>
+                                </div>
+
+                                <template v-else>
                                 <div v-if="castState.casting" class="cast-active-banner">
                                     <div>
                                         <strong>{{ castSessionStateLabel(castState.session) }} · 「{{ castingDeviceName }}」</strong>
@@ -7600,12 +7613,6 @@ async function openAdminSetupStep(step) {
                                         @click="stopCast"
                                     >停止投屏</button>
                                 </div>
-
-                                <p v-if="castState.loaded && castState.ffmpegChecked && !castState.ffmpegAvailable" class="cast-warning">
-                                    内置投屏编码器没有准备好，电视投屏按钮暂时不可用。正式安装包会自动内置；开发环境请在
-                                    <code>desktop</code> 目录执行 <code>npm run prepare:ffmpeg</code>，等待几秒后重新搜索。
-                                    <template v-if="castState.ffmpegError">检测结果：{{ castState.ffmpegError }}。</template>
-                                </p>
 
                                 <ul v-if="castState.devices.length" class="cast-device-list">
                                     <li v-for="device in castState.devices" :key="device.id" class="cast-device-row" :class="{ 'is-active': castingDeviceId === device.id, 'is-remembered': device.remembered }">
@@ -7649,6 +7656,7 @@ async function openAdminSetupStep(step) {
                                     当前扫描网卡：{{ castState.interfaces.map(item => `${item.name} ${item.address}`).join(' · ') }}
                                 </p>
                                 <p v-if="castState.ignoredCount" class="runtime-help">已自动排除 {{ castState.ignoredCount }} 个本机或虚拟媒体设备。</p>
+                                </template>
                             </section>
 
                             <div class="runtime-settings-grid">

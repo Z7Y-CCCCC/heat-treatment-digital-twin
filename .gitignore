@@ -92,6 +92,7 @@ collector-service/bin/
 collector-service/obj/
 collector-runtime/
 collector-runtime.previous-*/
+plugins/
 
 # Local .NET test build outputs
 tools/*/bin/

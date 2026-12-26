@@ -6,6 +6,7 @@ const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
+const { scanDropInPlugins } = require('./pluginPackageSpec.cjs');
 
 const INSTALL_ERROR_CODES = Object.freeze({
     NOT_FOUND: 'COLLECTOR_PACKAGE_NOT_FOUND',
@@ -132,8 +133,38 @@ function listCandidateLocations({
 }
 
 function findLocalCollectorSource(options = {}) {
+    // 优先检查统一 plugins 目录（支持任意文件名 .zip 与标准文件夹，毫秒级清单格式校验）
+    const scanned = scanDropInPlugins(options);
+    const dropInValid = scanned.validByPlugin?.collector;
+    if (dropInValid) {
+        if (dropInValid.kind === 'zip') {
+            return {
+                kind: 'zip',
+                zipPath: dropInValid.path,
+                version: dropInValid.version,
+                fileName: dropInValid.fileName,
+                fileCount: dropInValid.fileCount,
+                sizeBytes: dropInValid.sizeBytes,
+                archiveBytes: dropInValid.archiveBytes,
+                verifiedSpec: true
+            };
+        }
+        return {
+            kind: 'directory',
+            pluginDir: dropInValid.path,
+            installScriptPath: path.join(dropInValid.path, 'Install-CollectorPlugin.ps1'),
+            version: dropInValid.version,
+            fileName: dropInValid.fileName,
+            fileCount: dropInValid.fileCount,
+            sizeBytes: dropInValid.sizeBytes,
+            verifiedSpec: true
+        };
+    }
+
     const candidates = listCandidateLocations(options);
-    let sawInvalidCandidate = null;
+    let sawInvalidCandidate = scanned.errorByPlugin?.collector
+        ? createInstallError(INSTALL_ERROR_CODES.INVALID_SOURCE, scanned.errorByPlugin.collector.reason)
+        : null;
     for (const candidate of candidates) {
         if (candidate.kind === 'directory') {
             if (!isRealDirectory(candidate.path)) continue;

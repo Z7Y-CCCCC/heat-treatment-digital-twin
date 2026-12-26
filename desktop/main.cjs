@@ -62,6 +62,8 @@ let desktopControlToken = null;
 let isQuitting = false;
 let collectorInstallInProgress = false;
 let collectorInstallManager = null;
+let screenCastPluginManager = null;
+let extensionPluginsController = null;
 let displayInternalPort = null;
 let quitReady = false;
 let hasShownTrayHint = false;
@@ -706,6 +708,49 @@ function startDesktopControlServer() {
             }
             return collectorInstallManager;
         };
+
+        const ensureScreenCastPluginManager = () => {
+            if (!screenCastPluginManager) {
+                const { createScreenCastPluginManager } = require('./screenCastPluginFlow.cjs');
+                screenCastPluginManager = createScreenCastPluginManager({
+                    resolveContext: () => ({
+                        isPackaged: app.isPackaged,
+                        execPath: process.execPath,
+                        projectRoot: app.isPackaged ? '' : path.resolve(__dirname, '..'),
+                        resourcesPath: process.resourcesPath || '',
+                        userDataDir: app.getPath('userData')
+                    }),
+                    logError: error => logDesktopError('screen-cast-plugin', error)
+                });
+            }
+            return screenCastPluginManager;
+        };
+
+        const ensureExtensionPluginsController = () => {
+            if (!extensionPluginsController) {
+                const { createExtensionPluginsController } = require('./extensionPluginsControl.cjs');
+                extensionPluginsController = createExtensionPluginsController({
+                    resolveContext: () => ({
+                        isPackaged: app.isPackaged,
+                        execPath: process.execPath,
+                        projectRoot: app.isPackaged ? '' : path.resolve(__dirname, '..'),
+                        resourcesPath: process.resourcesPath || '',
+                        userDataDir: app.getPath('userData')
+                    }),
+                    getDeploymentMode: () => deployment?.mode || 'display',
+                    ensureCollectorManager: ensureCollectorInstallManager,
+                    ensureScreenCastManager: ensureScreenCastPluginManager,
+                    openPluginsFolder: dir => shell.openPath(dir),
+                    isQuitting: () => isQuitting,
+                    logError: error => logDesktopError('extension-plugins', error)
+                });
+            }
+            return extensionPluginsController;
+        };
+
+        if (pathname.startsWith('/extension-plugins/') && ensureExtensionPluginsController().handleRequest(request, response, pathname)) {
+            return;
+        }
 
         if (request.method === 'GET' && /^\/collector-plugin\/install\/[a-f0-9]{32}$/.test(pathname)) {
             const replyJson = (status, body) => {
@@ -1509,7 +1554,8 @@ async function startBackend(port, writable) {
             ADMIN_API_TOKEN: backendAdminToken,
             DESKTOP_CONTROL_URL: desktopControlOrigin || '',
             DESKTOP_CONTROL_TOKEN: desktopControlToken || '',
-            FFMPEG_PATH: resourcePath('ffmpeg', 'ffmpeg.exe'),
+            SCREEN_CAST_PLUGIN_MODE: '1',
+            SCREEN_CAST_PLUGIN_DIR: path.join(app.getPath('userData'), 'plugins', 'screen-cast'),
             CAST_WINDOW_TITLE: process.env.CAST_WINDOW_TITLE || 'Heat Treatment Digital Twin',
             NODE_PATH: writable.dependenciesDir || resourcePath('backend-dependencies'),
             ...(writable.managedMysql ? {
@@ -1826,6 +1872,26 @@ async function launchApplication() {
     catch (error) {
         if (!app.isPackaged) throw error;
         await showDeploymentWindow(); return;
+    }
+    // 采集服务是可选扩展插件：若本机记录仍指向本机回环采集服务，但 Windows 明确确认
+    // 该服务未安装（1060），则直接切回独立展示模式启动，绝不阻塞等待 5 分钟。
+    const preStartupCollectorPolicy = resolveCollectorStartupPolicy(deployment);
+    if (preStartupCollectorPolicy.installedLocalCollector) {
+        let presence = null;
+        try { presence = require('./collectorPluginPresence.cjs'); } catch { /* isolated VM sandbox without host sc.exe */ }
+        if (presence) {
+            const serviceState = presence.queryWindowsCollectorServiceState();
+            const reconciled = presence.reconcileUninstalledCollectorDeployment(deployment, {
+                startupPolicy: preStartupCollectorPolicy,
+                serviceState
+            });
+            if (reconciled.switchedToDisplay) {
+                deployment = reconciled.deployment;
+                if (!process.argv.some(arg => arg.startsWith('--deployment-config='))) {
+                    await saveDeployment(deploymentFile(app.getPath('userData')), deployment).catch(() => {});
+                }
+            }
+        }
     }
     // Temporary runtime request, not a permanent modification of power plans.
     if (!backendOnlySmokeMode && powerSaveBlocker)

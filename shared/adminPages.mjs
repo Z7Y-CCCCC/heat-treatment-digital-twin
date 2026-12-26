@@ -21,6 +21,7 @@ export const ADMIN_PAGES = [
   page('platform.loading', '组件配置 · 加载画面', { container: 'platform', subpage: 'loading', tabLabel: '加载画面', description: '启动图片、配色与加载文案', migratedFrom: 'platform.designer' }),
   page('platform.scene', '组件配置 · 场景名称（旧入口）', { container: 'platform', subpage: 'scene', retired: true }),
   page('platform.environment', '组件配置 · 场景与光效', { container: 'platform', subpage: 'environment', tabLabel: '场景与光效', description: 'Unity 灯光、后处理、围墙与空间' }),
+  page('settings.plugins', '系统设置 · 扩展插件', { container: 'settings', subpage: 'plugins', tabLabel: '扩展插件', description: '按需安装与卸载现场采集、电视投屏等离线插件', migratedFrom: 'settings.runtime' }),
   page('settings.security', '后台安全（仅管理员）', { container: 'settings', subpage: 'security', tabLabel: '后台安全', description: '后台密码、无操作自动锁定与立即锁定', ownerOnly: true }),
   page('settings.runtime', '系统设置 · 运行与投屏', { container: 'settings', subpage: 'runtime', tabLabel: '运行与投屏', description: '自启动、电视投屏与本地运行服务' }),
   page('settings.database', '数据中心与系统维护 · 数据源 / 数据表 / 备份', { container: 'settings', subpage: 'database', tabLabel: '数据库与备份', description: '主业务数据库、备份与恢复；数据接入已迁至数据中心', destinations: [{ container: 'data-center', subpage: 'tables', tabLabel: '数据表', viewPages: ['settings.database', 'points', 'points.alarms', 'point-monitor', 'platform.designer'] }, { container: 'data-center', subpage: 'sources', tabLabel: '数据源' }], actions: ['view', 'edit', 'delete'] }),
