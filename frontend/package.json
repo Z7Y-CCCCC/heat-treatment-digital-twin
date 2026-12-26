@@ -9,6 +9,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "build:clean": "vite build --emptyOutDir",
     "test": "node --experimental-test-module-mocks --test tests/*.test.mjs",
     "preview": "vite preview"
   },

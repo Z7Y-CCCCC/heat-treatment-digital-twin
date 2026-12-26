@@ -7,13 +7,30 @@ const { prepareResourceDirectory } = require('./resource-preparation.cjs');
 const defaultSource = path.join(process.env.ProgramFiles || 'C:\\Program Files', 'MySQL', 'MySQL Server 9.2');
 const requiredExecutables = ['mysqld.exe', 'mysql.exe', 'mysqladmin.exe', 'mysqldump.exe'];
 const msvcPattern = /^(?:vcruntime|msvcp|concrt)\d+[^\\/]*\.dll$/i;
+const allowedMysqlPlugins = new Set(['mysql_native_password.dll', 'ha_innodb.dll']);
+const allowedShareDirectories = new Set(['english', 'charsets']);
+
 function includeRuntimePath(source, filename) {
     const relative = path.relative(source, filename).split(path.sep).join('/');
-    // MeCab's three Japanese full-text dictionaries are not used by this
-    // application's InnoDB schema. Keep all character sets and ordinary
-    // Unicode storage; do not package an unrelated optional tokenizer.
-    return !/^lib\/mecab(?:\/|$)/i.test(relative)
-        && !/\.(?:lib|pdb)$/i.test(filename) && !/debug/i.test(path.basename(filename));
+    if (!relative) return true;
+    // Exclude Japanese MeCab dictionaries, static/debug artifacts, MySQL Router
+    // plugins in top-level lib/, unused cloud/enterprise/replication plugins,
+    // and non-English error message packs. Keep InnoDB, charsets, English
+    // error messages, private runtime libs, and mysql_native_password.
+    if (/^lib\/mecab(?:\/|$)/i.test(relative)) return false;
+    if (/\.(?:lib|pdb)$/i.test(filename) || /debug/i.test(path.basename(filename))) return false;
+    if (/^lib\/[^/]+\.dll$/i.test(relative)) return false;
+    const pluginMatch = relative.match(/^lib\/plugin\/([^/]+)$/i);
+    if (pluginMatch) {
+        return allowedMysqlPlugins.has(pluginMatch[1].toLowerCase());
+    }
+    const shareSubdirMatch = relative.match(/^share\/([^/]+)(?:\/|$)/i);
+    if (shareSubdirMatch) {
+        const entry = shareSubdirMatch[1];
+        const isTopLevelFile = !relative.includes('/', 'share/'.length) && /\.[a-z0-9]+$/i.test(entry);
+        if (!isTopLevelFile && !allowedShareDirectories.has(entry.toLowerCase())) return false;
+    }
+    return true;
 }
 
 function walk(directory) {
@@ -78,11 +95,6 @@ async function prepareMysqlRuntime(destination, explicitSource) {
         const bin = path.join(staging, 'bin');
         fs.mkdirSync(bin, { recursive: true });
         for (const name of requiredExecutables) fs.copyFileSync(path.join(source, 'bin', name), path.join(bin, name));
-        for (const name of fs.readdirSync(path.join(source, 'bin'))) {
-            if (/\.dll$/i.test(name) && !/debug|mysqlrouter|mysqlharness/i.test(name)) {
-                fs.copyFileSync(path.join(source, 'bin', name), path.join(bin, name));
-            }
-        }
         for (const name of ['lib', 'share']) {
             fs.cpSync(path.join(source, name), path.join(staging, name), {
                 recursive: true,

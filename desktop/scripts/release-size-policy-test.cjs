@@ -4,10 +4,20 @@ const fs=require('node:fs'),path=require('node:path'),os=require('node:os');
 const {execFileSync}=require('node:child_process');
 const {includeRuntimePath}=require('./prepare-mysql-runtime.cjs');
 const {compressionOptions}=require('../../tools/package-installer.cjs');
-test('minimal MySQL excludes only unused tokenizer dictionaries, not Unicode or engine support',()=>{
+test('minimal MySQL excludes unused cloud/router/i18n bloat while keeping Unicode, English errors and InnoDB support',()=>{
   const source=path.resolve(os.tmpdir(),'mysql-source');
-  for(const name of ['lib/mecab','lib/mecab/dic/ipadic_utf-8/sys.dic','lib/mecab/dic/ipadic_sjis/sys.dic'])assert.equal(includeRuntimePath(source,path.join(source,name)),false,name);
-  for(const name of ['share/charsets/Index.xml','share/charsets/utf8.xml','lib/plugin/authentication_fido_client.dll','lib/private/icuuc.dll','lib/plugin/ha_innodb.dll'])assert.equal(includeRuntimePath(source,path.join(source,name)),true,name);
+  for(const name of [
+    'lib/mecab','lib/mecab/dic/ipadic_utf-8/sys.dic','lib/mecab/dic/ipadic_sjis/sys.dic',
+    'lib/libmysql.dll','lib/libprotobuf.dll','lib/routing.dll',
+    'lib/plugin/authentication_oci_client.dll','lib/plugin/authentication_kerberos_client.dll',
+    'lib/plugin/authentication_webauthn_client.dll','lib/plugin/authentication_ldap_sasl_client.dll',
+    'lib/plugin/authentication_openid_connect_client.dll','lib/plugin/group_replication.dll',
+    'lib/plugin/libpluginmecab.dll','share/russian/errmsg.sys','share/japanese/errmsg.sys'
+  ]) assert.equal(includeRuntimePath(source,path.join(source,name)),false,name);
+  for(const name of [
+    'share/charsets/Index.xml','share/charsets/utf8.xml','share/english/errmsg.sys',
+    'lib/private/icuuc.dll','lib/plugin/ha_innodb.dll','lib/plugin/mysql_native_password.dll'
+  ]) assert.equal(includeRuntimePath(source,path.join(source,name)),true,name);
 });
 test('production main container uses native 7z/BCJ2 and preserves every extracted byte',t=>{
   assert.equal(require('../package.json').build.nsis.useZip,false);

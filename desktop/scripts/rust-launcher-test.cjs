@@ -22,8 +22,97 @@ test('desktop/supervisor.cjs has zero Electron dependency and references only ex
     assert.match(source, /ensureExtensionPluginsController\(\)\.handleRequest/);
     assert.match(source, /showCollectorCenter/);
     assert.match(source, /showDeploymentWindow/);
-    assert.match(source, /handleDeploymentUiRequest/);
+    assert.match(source, /createStandaloneWindowsController/);
     assert.match(source, /createServiceControl/);
+});
+
+test('desktop/supervisor.cjs maintains full production parity with desktop/main.cjs', () => {
+    const supervisor = fs.readFileSync(path.join(desktopDir, 'supervisor.cjs'), 'utf8');
+    const helpers = fs.readFileSync(path.join(desktopDir, 'supervisorHelpers.cjs'), 'utf8');
+    const combined = `${supervisor}\n${helpers}`;
+    assert.ok(supervisor.split(/\r?\n/).length < 1500, 'desktop/supervisor.cjs must remain below the 1500-line complexity cap');
+    // 1. Exact graceful backend shutdown header matching backend/server.js & main.cjs
+    assert.match(supervisor, /'x-shutdown-token': token/);
+    assert.doesNotMatch(supervisor, /x-desktop-shutdown-token/);
+    // 2. Packaged dependency extraction via AdminHost --extract-dependencies + SHA-256 marker
+    assert.match(combined, /ensureBackendDependencies/);
+    assert.match(combined, /--extract-dependencies/);
+    assert.match(combined, /publishDirectory/);
+    // 3. Empty DB template & config seeding + client mode skips local MySQL
+    assert.match(supervisor, /seedTemplateConfiguration/);
+    assert.match(supervisor, /if \(deployment\.mode === 'client'\)/);
+    // 4. Strict collector runtime identity & display startup contract assertion
+    assert.match(combined, /health\.runtime\?\.serviceName !== 'HeatTreatmentCollector'/);
+    assert.match(supervisor, /assertDisplayStartupSupported/);
+    // 5. Complete packaged env vars (licensing, backups, bundled mysql tools)
+    assert.match(supervisor, /LICENSE_PUBLIC_KEY_FILE/);
+    assert.match(supervisor, /LICENSE_MACHINE_STATE_FILE/);
+    assert.match(supervisor, /DESKTOP_AUTO_START_SUPPORTED/);
+    assert.match(supervisor, /SQLITE_RECOVERY_TEMPLATE/);
+    assert.match(supervisor, /MYSQLDUMP_PATH/);
+    // 6. Control server startup-ready, appearance persistence & legacy collector endpoints
+    assert.match(supervisor, /pathname === '\/startup-ready'/);
+    assert.match(supervisor, /'\/appearance\/light', '\/appearance\/dark'/);
+    assert.match(supervisor, /\/collector-plugin\/install/);
+    // 7. Unity startup progress parser & 3s AdminHost heartbeat self-recovery
+    assert.match(combined, /monitorNativeStartup/);
+    assert.match(combined, /\\\[StartupProgress\\\]/);
+    assert.match(supervisor, /startNativeHostMonitor/);
+    assert.match(supervisor, /probeBackendHealth/);
+    // 8. Packaged prerequisites & standalone activation gate
+    assert.match(supervisor, /ensurePrerequisites/);
+    assert.match(supervisor, /runStandaloneActivation/);
+});
+
+test('desktop/standaloneWindows.cjs enforces token gate and serves deployment + activation bridges', async () => {
+    const http = require('node:http');
+    const os = require('node:os');
+    const { createStandaloneWindowsController } = require('../standaloneWindows.cjs');
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dt-standalone-win-'));
+    try {
+        const ctrl = createStandaloneWindowsController({
+            userDataDir: tmpDir,
+            isPackaged: false,
+            desktopAssetsDir: () => path.join(desktopDir, 'assets'),
+            emitHost: () => {},
+            launchStandaloneWindow: () => null
+        });
+        const server = http.createServer((req, res) => {
+            const parsed = new URL(req.url, 'http://127.0.0.1');
+            if (!ctrl.handleRequest(req, res, parsed)) { res.writeHead(404); res.end(); }
+        });
+        await new Promise(r => server.listen(0, '127.0.0.1', r));
+        const port = server.address().port;
+        try {
+            const get = (p, headers = {}) => new Promise((resolve, reject) => {
+                http.get({ host: '127.0.0.1', port, path: p, headers }, res => {
+                    let body = '';
+                    res.on('data', c => { body += c; });
+                    res.on('end', () => resolve({ status: res.statusCode, body }));
+                }).on('error', reject);
+            });
+            const denied = await get('/deployment/index.html');
+            assert.equal(denied.status, 403);
+            const okHtml = await get(`/deployment/index.html?token=${ctrl.deploymentUiToken}`);
+            assert.equal(okHtml.status, 200);
+            assert.match(okHtml.body, /bridge\.js\?token=/);
+            assert.match(okHtml.body, /connect-src 'self'/);
+            fs.writeFileSync(path.join(tmpDir, 'deployment.json'), JSON.stringify({ mode: 'display' }));
+            const loadRes = await get('/deployment/api/load', { 'x-deployment-token': ctrl.deploymentUiToken });
+            assert.equal(loadRes.status, 200);
+            assert.equal(JSON.parse(loadRes.body).config.mode, 'display');
+            const actDenied = await get('/activation/index.html');
+            assert.equal(actDenied.status, 403);
+            const actHtml = await get(`/activation/index.html?token=${ctrl.activationUiToken}`);
+            assert.equal(actHtml.status, 200);
+            assert.match(actHtml.body, /activationPanel/);
+            assert.match(actHtml.body, /bridge\.js\?token=/);
+        } finally {
+            server.close();
+        }
+    } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
 });
 
 test('desktop-launcher-rs preserves exact original tray menu items and standalone deployment host', () => {

@@ -143,6 +143,11 @@ internal sealed class StandaloneWebViewForm : Form
                         TopMost = false;
                     });
                 }
+                else if (string.Equals(command, "close", StringComparison.OrdinalIgnoreCase) && !IsDisposed)
+                {
+                    BeginInvoke(Close);
+                    break;
+                }
             }
             catch (OperationCanceledException)
             {
