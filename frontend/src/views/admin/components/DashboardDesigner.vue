@@ -14,6 +14,7 @@ import {useWidgetClock,createWidgetPlaybackController,WidgetPlaybackKey} from '.
 import {playbackSelection,devicePoint} from '../../../../../shared/widgetPlayback.mjs'
 import DataSetBindingEditor from './DataSetBindingEditor.vue'
 import { vSlidingPill } from '../../../directives/slidingPill.js'
+import { readDesignerEditTier, saveDesignerEditTier } from '../../../runtime/designerWorkspaceMode.js'
 import DataCatalogPicker from './DataCatalogPicker.vue'
 import WidgetDataBindingEditor from './WidgetDataBindingEditor.vue'
 import NavigationContentSettings from './NavigationContentSettings.vue'
@@ -112,6 +113,10 @@ const acceptanceReport = ref(null)
 const acceptanceLoading = ref(false)
 const zoom = ref(0.68)
 const previewMode = ref(false)
+const editingTier = ref(readDesignerEditTier(typeof localStorage !== 'undefined' ? localStorage : null, 'standard'))
+function setEditingTier(next) {
+  editingTier.value = saveDesignerEditTier(next)
+}
 const playbackNow=useWidgetClock()
 const playbackController=createWidgetPlaybackController()
 provide(WidgetPlaybackKey,playbackController)
@@ -1849,6 +1854,10 @@ function movableSelection(widget) {
 function beginMove(event, widget) {
   canvasPointerSelection = null
   if (previewMode.value || event.button !== 0) return
+  if (typeof editingTier !== 'undefined' && editingTier.value === 'standard' && event?.isTrusted === true) {
+    selectWidget(widget, event)
+    return
+  }
   endPointerOperation()
   selectWidget(widget, event)
   canvasPointerSelection = { instanceKey: widgetInstanceKey(widget), pointerId: event.pointerId }
@@ -1871,6 +1880,10 @@ function beginMove(event, widget) {
 
 function beginResize(event, widget, direction) {
   if (previewMode.value || event.button !== 0 || widget.locked) return
+  if (typeof editingTier !== 'undefined' && editingTier.value === 'standard' && event?.isTrusted === true) {
+    selectWidget(widget)
+    return
+  }
   endPointerOperation()
   selectWidget(widget)
   canvasPointerSelection = { instanceKey: widgetInstanceKey(widget), pointerId: event.pointerId }
@@ -3282,7 +3295,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section ref="designerShellRef" class="dashboard-designer-shell" :class="{ 'is-preview': previewMode, 'is-fullscreen': fullscreenActive }">
+  <section ref="designerShellRef" class="dashboard-designer-shell" :class="{ 'is-preview': previewMode, 'is-fullscreen': fullscreenActive, 'is-standard-tier': editingTier === 'standard' && designerMode === 'layout' }">
     <Teleport :to="fullscreenActive && designerShellRef ? designerShellRef : 'body'">
       <Transition name="publish-notice">
         <div v-if="publishNotice" :key="publishNotice.sequence" class="designer-publish-notice" :class="publishNotice.tone" :role="publishNotice.tone === 'error' ? 'alert' : 'status'" aria-atomic="true" data-testid="designer-publish-notice">
@@ -3298,6 +3311,11 @@ onBeforeUnmount(() => {
         <button type="button" :class="{active:designerMode==='layout'}" :aria-pressed="designerMode==='layout'" title="切换到画面布局编辑" @click="setDesignerMode('layout')"><svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><rect x="3" y="3" width="6" height="6" rx="1.3"/><rect x="11" y="3" width="6" height="6" rx="1.3"/><rect x="3" y="11" width="6" height="6" rx="1.3"/><rect x="11" y="11" width="6" height="6" rx="1.3"/></svg><span>画面布局</span></button>
         <button type="button" :disabled="loading || previewMode" :class="{active:designerMode==='tooltips'}" :aria-pressed="designerMode==='tooltips'" title="切换到悬停提示编辑" @click="setDesignerMode('tooltips')"><svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M5 3.5h10A2 2 0 0 1 17 5.5v7a2 2 0 0 1-2 2H9l-4 3v-3a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2Z"/><path d="M6.5 7.5h7m-7 3h4"/></svg><span>悬停提示</span></button>
       </nav>
+      <nav v-if="designerMode==='layout'" v-sliding-pill class="designer-tier-switch" aria-label="编辑层级">
+        <button type="button" :class="{ active: editingTier === 'standard' }" :aria-pressed="editingTier === 'standard'" title="保护出厂组件布局，专注修改卡片内容、显隐与数据绑定" @click="setEditingTier('standard')">标准配置</button>
+        <button type="button" :class="{ active: editingTier === 'advanced' }" :aria-pressed="editingTier === 'advanced'" title="解锁自由拖拽、缩放、组件库与模板导入导出" @click="setEditingTier('advanced')">自由设计</button>
+      </nav>
+      <span v-if="designerMode==='layout' && editingTier==='standard'" class="designer-standard-pill" role="status">已保护布局 · 点卡片改绑定</span>
       <div class="designer-toolbar-group">
         <button type="button" title="撤销 Ctrl+Z" :disabled="!canUndo" @click="undo">↶</button>
         <button type="button" title="重做 Ctrl+Y" :disabled="!canRedo" @click="redo">↷</button>
@@ -4267,4 +4285,16 @@ onBeforeUnmount(() => {
 .layer-list>button{grid-template-columns:24px minmax(0,1fr) max-content 20px 20px;column-gap:2px}.layer-list .component-display-badge{padding:3px 5px;border-radius:5px;background:#e8f7ef;color:#23825c;font-size:calc(10px * var(--admin-font-scale,1));line-height:1.3;white-space:nowrap}.layer-list .component-display-badge.is-hidden{background:#eef1f6;color:#7a8597}.layer-list>button.hidden{opacity:1}.layer-list>button.hidden .layer-name{color:#7a8597}
 .component-display-setting{padding:10px 12px;border-bottom:1px solid #e3e9f1;background:#fff;color:#34435a}.component-display-setting label{display:inline-flex;align-items:center;gap:7px;font-size:12px;cursor:pointer}.component-display-setting input{margin:0;accent-color:#275fe8}
 .designer-validation-issues{flex:0 0 auto;border-bottom:1px solid #e7d4a6;background:#fff9ec;color:#71551c;font-size:calc(12px * var(--admin-font-scale,1))}.designer-validation-issues.is-error{border-color:#edc8c4;background:#fff4f3;color:#8b3530}.designer-validation-issues summary{display:flex;align-items:center;gap:12px;padding:9px 14px;cursor:pointer}.designer-validation-issues summary::before{content:'▸';font-size:11px}.designer-validation-issues[open] summary::before{content:'▾'}.designer-validation-issues summary span{margin-left:auto;font-size:11px}.designer-validation-issues ul{display:grid;gap:6px;max-height:156px;overflow:auto;margin:0;padding:0 14px 10px;list-style:none}.designer-validation-issues li{display:flex;align-items:center;gap:12px;padding:7px 9px;border:1px solid rgba(151,109,40,.16);border-radius:7px;background:rgba(255,255,255,.7)}.designer-validation-issues li>div{display:grid;gap:3px;min-width:0;overflow-wrap:anywhere}.designer-validation-issues li strong{color:#34435a;font-size:11px}.designer-validation-issues li button{flex-shrink:0;margin-left:auto;padding:5px 9px;border:1px solid #bbcced;border-radius:6px;color:#2861b2;background:#fff;font:inherit;font-size:11px;cursor:pointer}.designer-validation-issues li button:hover{background:#edf3ff;border-color:#6b98e7}.dashboard-designer-shell.is-fullscreen .designer-validation-issues{display:none}
+.designer-tier-switch{display:inline-flex;align-items:center;gap:2px;padding:3px;border:1px solid #dbe4f0;border-radius:10px;background:#eef3f9;--sliding-pill-bg:#ffffff;--sliding-pill-radius:7px;--sliding-pill-shadow:0 2px 6px rgba(31,61,108,.12)}
+.designer-tier-switch button{height:28px;padding:0 11px;border:0;border-radius:7px;background:transparent;color:#5d6e85;font:inherit;font-size:calc(12px * var(--admin-font-scale,1));font-weight:600;cursor:pointer;white-space:nowrap}
+.designer-tier-switch button.active{color:#2563eb;background:#fff;box-shadow:0 2px 6px rgba(31,61,108,.12)}
+.designer-standard-pill{display:inline-flex;align-items:center;padding:4px 10px;border-radius:999px;background:#edf5ff;border:1px solid #cfe0fb;color:#2457a6;font-size:calc(11.5px * var(--admin-font-scale,1));font-weight:600;white-space:nowrap}
+.dashboard-designer-shell.is-standard-tier .designer-toolbar-group:not(.canvas-tools),
+.dashboard-designer-shell.is-standard-tier .canvas-tools select,
+.dashboard-designer-shell.is-standard-tier .designer-panel-heading,
+.dashboard-designer-shell.is-standard-tier .component-library,
+.dashboard-designer-shell.is-standard-tier .chart-library,
+.dashboard-designer-shell.is-standard-tier .view-list-actions,
+.dashboard-designer-shell.is-standard-tier .resize-handle,
+.dashboard-designer-shell.is-standard-tier .selection-context-actions{display:none !important}
 </style>

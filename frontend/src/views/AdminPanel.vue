@@ -77,6 +77,8 @@ import UnifiedDashboardDesigner from './admin/components/UnifiedDashboardDesigne
 import AdminWindowChrome from './admin/components/AdminWindowChrome.vue'
 import AdminSecuritySettings from './admin/components/AdminSecuritySettings.vue'
 import ExtensionPluginsPanel from './admin/components/ExtensionPluginsPanel.vue'
+import UnsavedChangesBar from './admin/components/UnsavedChangesBar.vue'
+import DataCenterCollectorStrip from './admin/components/DataCenterCollectorStrip.vue'
 import ProjectMigrationSettings from './admin/components/ProjectMigrationSettings.vue'
 import ModelAssetTransfer from './admin/components/ModelAssetTransfer.vue'
 import PointDeviceSelect from './admin/components/PointDeviceSelect.vue'
@@ -270,6 +272,14 @@ async function selectPlatformSubpage(key) {
 async function selectSettingsSubpage(key) {
     if (!canAdminPage(`settings.${key}`)) return
     settingsSubpage.value = key
+    await nextTick()
+    adminContentRef.value?.scrollTo({ top: 0, behavior: 'smooth' })
+}
+
+async function openSettingsSubpage(key) {
+    if (!canAdminPage(`settings.${key}`)) return
+    settingsSubpage.value = key
+    selectAdminTab('settings')
     await nextTick()
     adminContentRef.value?.scrollTo({ top: 0, behavior: 'smooth' })
 }
@@ -569,15 +579,46 @@ const qualitySelection = computed({
         if (nativeQualityState.enabled) setNativeQuality(value)
     }
 })
+const savedQualitySelection = ref('')
+const performanceDirty = computed(() => Boolean(savedQualitySelection.value && qualitySelection.value !== savedQualitySelection.value))
+const savedAutoStartEnabled = ref(null)
+const runtimeAutoStartDirty = computed(() => Boolean(runtimeSettings.auto_start_supported && savedAutoStartEnabled.value !== null && Boolean(runtimeSettings.auto_start_enabled) !== savedAutoStartEnabled.value))
+watch(() => settings.native_quality_profile, value => {
+    if (value && !savedQualitySelection.value) savedQualitySelection.value = value
+}, { immediate: true })
+watch(() => runtimeSettings.auto_start_enabled, value => {
+    if (typeof value === 'boolean' && savedAutoStartEnabled.value === null) savedAutoStartEnabled.value = value
+}, { immediate: true })
+function discardQualityChanges() {
+    if (!savedQualitySelection.value) return
+    qualitySelection.value = savedQualitySelection.value
+}
+function discardRuntimeAutoStartChanges() {
+    if (savedAutoStartEnabled.value === null) return
+    runtimeSettings.auto_start_enabled = savedAutoStartEnabled.value
+}
 async function saveSettings(pageKey) {
     // A runtime hotkey/capsule update must not manufacture an unsaved draft or
     // silently persist a viewer's override. Explicit Save retains that profile.
     if (pageKey === 'settings.performance' && nativeQualityState.enabled)
         settings.native_quality_profile = currentNativeQuality.value
-    return saveSystemSettings(pageKey)
+    const result = await saveSystemSettings(pageKey)
+    if (pageKey === 'settings.performance') savedQualitySelection.value = qualitySelection.value
+    return result
+}
+async function saveRuntimeSettingsWithTrack() {
+    const result = await saveRuntimeSettings()
+    savedAutoStartEnabled.value = Boolean(runtimeSettings.auto_start_enabled)
+    return result
 }
 watch([activeTab, settingsSubpage], ([tab, page]) => {
-    if (tab === 'settings' && page === 'performance') queryNativeQuality()
+    if (tab === 'settings' && page === 'performance') {
+        savedQualitySelection.value = qualitySelection.value
+        queryNativeQuality()
+    }
+    if (tab === 'settings' && page === 'runtime') {
+        savedAutoStartEnabled.value = Boolean(runtimeSettings.auto_start_enabled)
+    }
 })
 
 function isHttpDataSource(connection) {
@@ -5940,8 +5981,8 @@ function savePointsPage() {
 
                     <template v-if="workshopManagementStep === 'list'">
                         <div class="spatial-rule-banner">
-                            <strong>统一空间层级</strong>
-                            <span>工厂世界 → 车间（世界位置/边界）→ 产线（车间局部位置）→ 设备（产线局部位置）；围墙直接使用车间局部坐标。</span>
+                            <strong>配置说明</strong>
+                            <span>先在这里新建车间并设定长宽尺寸，再到「车间编排」中直观拖拽摆放产线与设备。</span>
                         </div>
 
                         <div class="form-row workshop-create-row">
@@ -6006,6 +6047,16 @@ function savePointsPage() {
                                 <span>下一步将在 {{ getWorkshopLayout(selectedWorkshopEditor).size.width }} × {{ getWorkshopLayout(selectedWorkshopEditor).size.depth }} 米范围内按比例展示产线。</span>
                             </div>
                         </section>
+                        <UnsavedChangesBar
+                            :dirty="workshopSpatialDirty"
+                            :saving="workshopSavingId === selectedWorkshopEditor.id"
+                            :can-save="canAdminPage(controlPermissionPage, 'edit')"
+                            message="车间空间参数有未保存修改"
+                            save-label="保存车间空间"
+                            discard-label="放弃修改"
+                            @save="saveWorkshopSpatialLayout()"
+                            @discard="resetWorkshopSpatialPreview"
+                        />
                     </template>
 
                     <div v-else class="workshop-loading-state">正在加载车间空间与产线布局...</div>
@@ -6721,6 +6772,7 @@ function savePointsPage() {
                         @save="saveExternalDataSource" @remove="removeExternalDataSource" @open-plc="selectAdminTab('devices')" />
                 <!-- ======== 点位映射 ======== -->
                 <div v-if="isPointMappingWorkspace" class="tab-content" data-testid="points-workspace">
+                    <DataCenterCollectorStrip @open-collector="openSettingsSubpage('data')" @open-plugins="openSettingsSubpage('plugins')" />
 
                     <p class="desc">配置点位名称、PLC 地址和采集周期。报警点位名称即报警文本，触发条件在同一行设置。</p>
 
@@ -6946,6 +6998,7 @@ function savePointsPage() {
                 <div v-if="isPointMonitorWorkspace" data-testid="data-center-monitor" class="tab-content">
                     <h2>PLC 点位实时监视</h2>
                     <p class="desc">查看已配置 PLC 点位的实时值、质量、标准地址和最近读取时间。这里读取的是后端采集缓存，不会因为刷新页面而强行插队读取 PLC。</p>
+                    <DataCenterCollectorStrip @open-collector="openSettingsSubpage('data')" @open-plugins="openSettingsSubpage('plugins')" />
 
                     <div class="point-monitor-controls">
                         <div class="form-row point-monitor-toolbar">
@@ -7119,7 +7172,7 @@ function savePointsPage() {
                             >
                                 <span class="secondary-page-number">{{ String(index + 1).padStart(2, '0') }}</span>
                                 <span class="secondary-page-copy">
-                                    <strong>{{ item.label }}</strong>
+                                    <strong>{{ item.key === 'runtime' && !(castState.ffmpegAvailable || castState.casting) ? '运行设置' : item.label }}</strong>
                                     <small>{{ item.description }}</small>
                                 </span>
                                 <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m7.5 4.75 5.25 5.25-5.25 5.25" /></svg>
@@ -7559,16 +7612,16 @@ function savePointsPage() {
 
                         <!-- ===== 运行与投屏 ===== -->
                         <div v-show="settingsSubpage === 'runtime'" class="settings-section runtime-settings-section secondary-page-panel">
-                            <h3 class="section-title">运行与投屏</h3>
+                            <h3 class="section-title">{{ castState.ffmpegAvailable || castState.casting ? '运行与投屏' : '运行设置' }}</h3>
 
-                            <!-- 主路径：像手机投屏一样，直接选局域网里的电视 -->
-                            <section class="cast-device-panel">
+                            <!-- 仅在已安装局域网电视投屏插件（或正在投屏）时显示投屏面板 -->
+                            <section v-if="castState.ffmpegAvailable || castState.casting" class="cast-device-panel">
                                 <div class="cast-panel-heading">
                                     <div>
                                         <strong>局域网电视投屏</strong>
                                         <p>电脑与电视连接同一路由器后，可搜索支持 DLNA / 多屏互动的电视并无线投送实时大屏。</p>
                                     </div>
-                                    <div v-if="!(castState.loaded && castState.ffmpegChecked && !castState.ffmpegAvailable)" class="cast-panel-actions">
+                                    <div class="cast-panel-actions">
                                         <span class="runtime-badge" :class="castState.casting ? 'is-supported' : 'is-muted'">
                                             {{ castState.casting ? `投屏中 · ${castingDeviceName}` : (!castState.loaded ? '正在检测投屏服务' : `待机 · ${castState.devices.filter(device => device.available !== false).length} 台可投`) }}
                                         </span>
@@ -7583,20 +7636,6 @@ function savePointsPage() {
                                     </div>
                                 </div>
 
-                                <div v-if="castState.loaded && castState.ffmpegChecked && !castState.ffmpegAvailable" class="cast-plugin-uninstalled" role="status">
-                                    <div>
-                                        <strong>局域网电视投屏插件未安装</strong>
-                                        <p>无线电视投屏已拆分为按需离线插件（约 158 MB），平时不占用主程序体积；需要时可一键安装，无需管理员权限与重启。</p>
-                                    </div>
-                                    <button
-                                        v-if="canAdminPage('settings.plugins')"
-                                        class="btn btn-primary btn-small"
-                                        type="button"
-                                        @click="selectSettingsSubpage('plugins')"
-                                    >前往扩展插件安装</button>
-                                </div>
-
-                                <template v-else>
                                 <div v-if="castState.casting" class="cast-active-banner">
                                     <div>
                                         <strong>{{ castSessionStateLabel(castState.session) }} · 「{{ castingDeviceName }}」</strong>
@@ -7656,7 +7695,6 @@ function savePointsPage() {
                                     当前扫描网卡：{{ castState.interfaces.map(item => `${item.name} ${item.address}`).join(' · ') }}
                                 </p>
                                 <p v-if="castState.ignoredCount" class="runtime-help">已自动排除 {{ castState.ignoredCount }} 个本机或虚拟媒体设备。</p>
-                                </template>
                             </section>
 
                             <div class="runtime-settings-grid">
@@ -7678,12 +7716,21 @@ function savePointsPage() {
                                     <p class="runtime-help">
                                         安装版保存后由桌面程序立即同步到 Windows 登录项；开发环境只保存配置，不会修改当前电脑的自启动项。
                                     </p>
-                                    <button class="btn btn-primary runtime-save-button" type="button" @click="saveRuntimeSettings" :disabled="runtimeSaving" v-permission="{ page: controlPermissionPage, action: 'edit' }">
+                                    <button class="btn btn-primary runtime-save-button" type="button" @click="saveRuntimeSettingsWithTrack" :disabled="runtimeSaving" v-permission="{ page: controlPermissionPage, action: 'edit' }">
                                         {{ runtimeSaving ? '保存中...' : '保存运行配置' }}
                                     </button>
                                     <p v-if="runtimeMessage" class="runtime-message">{{ runtimeMessage }}</p>
                                 </section>
                             </div>
+                            <UnsavedChangesBar
+                                :dirty="runtimeAutoStartDirty"
+                                :saving="runtimeSaving"
+                                :can-save="canAdminPage(controlPermissionPage, 'edit')"
+                                message="开机自启动配置尚未保存"
+                                save-label="保存运行配置"
+                                @save="saveRuntimeSettingsWithTrack"
+                                @discard="discardRuntimeAutoStartChanges"
+                            />
                         </div>
 
                         <!-- ===== Unity 原生客户端画质 ===== -->
@@ -7727,6 +7774,15 @@ function savePointsPage() {
                             @click="saveSettings(currentPermissionPage)"
                             class="btn btn-primary secondary-page-save"
                          v-permission="{ page: controlPermissionPage, action: 'edit' }">保存当前参数</button>
+                        <UnsavedChangesBar
+                            v-if="settingsSubpage === 'performance'"
+                            :dirty="performanceDirty"
+                            :can-save="canAdminPage(controlPermissionPage, 'edit')"
+                            message="画质档位已调整，保存后下次启动继续生效"
+                            save-label="保存画质设置"
+                            @save="saveSettings(currentPermissionPage)"
+                            @discard="discardQualityChanges"
+                        />
                     </div>
                 </div>
 

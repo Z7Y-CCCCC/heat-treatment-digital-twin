@@ -153,6 +153,9 @@ test('ExtensionPluginsPanel renders both plugins, installs screen-cast with live
   assert.match(textOf(root), /已识别离线包（ZIP） · 校验通过/)
 
   const screenCastCard = cards.find(card => card.props['data-plugin-id'] === 'screen-cast')
+  assert.match(textOf(screenCastCard), /安装后将显示/)
+  assert.match(textOf(screenCastCard), /系统设置 → 运行与投屏/)
+  assert.match(textOf(screenCastCard), /大屏右上角账户菜单 → 投屏/)
   const installBtn = all(screenCastCard).find(el => el.type === 'button' && textOf(el).trim() === '安装插件')
   assert.ok(installBtn)
   await installBtn.props.onClick()
@@ -163,15 +166,36 @@ test('ExtensionPluginsPanel renders both plugins, installs screen-cast with live
   assert.deepEqual(castChanged, ['install'])
   assert.match(textOf(root), /已安装 2 \/ 2/)
   assert.match(textOf(screenCastCard), /已安装 · 就绪/)
+  assert.match(textOf(screenCastCard), /已启用入口/)
+  assert.match(textOf(root), /已在「系统设置 → 运行与投屏」、大屏右上角账户菜单及「现场操作中心」显示投屏功能/)
   assert.ok(env)
 })
 
-test('AdminPanel wires ExtensionPluginsPanel, hides redundant engine banner, and shows clean uninstalled cast card', async () => {
+test('AdminPanel wires ExtensionPluginsPanel, hides redundant engine banner, and hides cast UI until screen-cast plugin is installed', async () => {
   const panel = await readFile(new URL('../src/views/AdminPanel.vue', import.meta.url), 'utf8')
+  const dock = await readFile(new URL('../src/views/DashboardAccountDock.vue', import.meta.url), 'utf8')
+  const customerOps = await readFile(new URL('../src/views/CustomerOperations.vue', import.meta.url), 'utf8')
+  const factoryCollection = await readFile(new URL('../src/views/admin/components/FactoryCollectionSettings.vue', import.meta.url), 'utf8')
   assert.match(panel, /<ExtensionPluginsPanel[\s\S]*v-if="settingsSubpage === 'plugins'"/)
-  assert.match(panel, /class="cast-plugin-uninstalled"/)
+  assert.match(panel, /<section v-if="castState\.ffmpegAvailable \|\| castState\.casting" class="cast-device-panel">/)
   assert.doesNotMatch(panel, /npm run prepare:ffmpeg/)
+  assert.match(dock, /v-if="canCast && castPluginInstalled"/)
+  assert.match(customerOps, /v-if="canCast && Boolean\(castStatus\) && \(castStatus\.ffmpegAvailable !== false \|\| castStatus\.casting\)"/)
+  assert.match(factoryCollection, /<section v-if="pluginInstalled" class="factory-collection-settings"/)
   assert.match(panel, /v-sliding-pill class="secondary-page-nav"/)
   assert.match(panel, /v-sliding-pill class="workshop-step-nav"/)
   assert.match(panel, /class="motion-workspace-modes" v-sliding-pill/)
+  assert.match(panel, /<UnsavedChangesBar/)
+  assert.match(panel, /<DataCenterCollectorStrip/)
+})
+
+test('designerWorkspaceMode normalizes and persists standard/advanced tiers safely', async () => {
+  const { readDesignerEditTier, saveDesignerEditTier, DESIGNER_EDIT_TIER_KEY } = await import('../src/runtime/designerWorkspaceMode.js')
+  const map = new Map()
+  const storage = { getItem: k => map.get(k), setItem: (k, v) => map.set(k, v) }
+  assert.equal(readDesignerEditTier(storage), 'standard')
+  assert.equal(saveDesignerEditTier('advanced', storage), 'advanced')
+  assert.equal(map.get(DESIGNER_EDIT_TIER_KEY), 'advanced')
+  assert.equal(readDesignerEditTier(storage), 'advanced')
+  assert.equal(saveDesignerEditTier('unknown', storage), 'standard')
 })

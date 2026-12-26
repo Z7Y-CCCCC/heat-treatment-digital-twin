@@ -3,6 +3,7 @@ import { computed, ref, watch, nextTick, onMounted, onUnmounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { MIN_PASSWORD_LENGTH, MAX_PASSWORD_LENGTH } from '../../../shared/accountPolicy.mjs'
 import { adminSession, refreshAdminSession, changeAdminPassword, listAdminAccounts, addAdminAccount, activateAdminAccount, logoutCurrentAdminAccount, canOpenAdmin, canAdminApi } from '../runtime/adminSession.js'
+import { adminApi } from '../config/factoryConfig.js'
 import { isNativeUnitySurface } from '../runtime/nativeSurfaceBridge.js'
 import { openAdminSurface, openCustomerOperations } from '../runtime/nativeAdminNavigation.js'
 import QualityCapsule from '../components/QualityCapsule.vue'
@@ -19,10 +20,12 @@ function openAdmin(){openAdminSurface({embedded:route.query.embedded,surface:adm
 const accessStatus=computed(()=>!adminSession.ready?'读取账户状态…':!adminSession.configured?'首次设置密码':adminSession.displayAuthenticated?adminSession.authenticated?({owner:'系统管理员',customer:'现场客户',editor:'现场客户',viewer:'现场查看'}[adminSession.user?.role] || '已登录'):'后台已锁定 · 大屏展示中':'未登录 · 需要登录')
 const accountOpen=ref(false),accountBusy=ref(false),accountError=ref(''),accountNotice=ref(''),accountSessions=ref([]),accountAddOpen=ref(false),accountAddUsername=ref(''),accountAddPassword=ref(''),accountCurrentPassword=ref(''),accountNewPassword=ref(''),accountPasswordMode=ref(false)
 const castingOpen=ref(false)
+const castPluginInstalled=ref(false)
 const canCast=computed(()=>adminSession.displayAuthenticated && canAdminApi('/api/system/cast', 'POST'))
+async function checkCastPlugin(){if(!canCast.value){castPluginInstalled.value=false;return}try{const res=await adminApi.getCastDevices();castPluginInstalled.value=Boolean(res?.cast?.ffmpegAvailable||res?.cast?.casting)}catch{castPluginInstalled.value=false}}
 const visibleAccountSessions=computed(()=>[...accountSessions.value].sort((a,b)=>Number(b.slotId===adminSession.accountSlotId)-Number(a.slotId===adminSession.accountSlotId)))
 async function loadAccountSessions(){try{accountSessions.value=await listAdminAccounts()}catch(error){accountError.value=error.message}}
-async function toggleAccount(){accountOpen.value=!accountOpen.value;accountError.value='';accountNotice.value='';if(accountOpen.value){await refreshAdminSession();await loadAccountSessions()}}
+async function toggleAccount(){accountOpen.value=!accountOpen.value;accountError.value='';accountNotice.value='';if(accountOpen.value){await refreshAdminSession();await Promise.all([loadAccountSessions(),checkCastPlugin()])}}
 function requestAdminLogin(){accountOpen.value=false;const webview=window.chrome?.webview;if(isNativeUnitySurface(route.query.embedded,webview)){webview.postMessage({type:'host_action',action:'show_admin',returnToDashboard:true});return}router.push({path:'/admin',query:{redirect:route.fullPath}})}
 function makeAccountSlotId(){const bytes=new Uint8Array(12);window.crypto.getRandomValues(bytes);return [...bytes].map(value=>value.toString(16).padStart(2,'0')).join('')}
 async function addAccount(){accountBusy.value=true;accountError.value='';accountNotice.value='';try{await addAdminAccount(makeAccountSlotId(),accountAddUsername.value,accountAddPassword.value);accountAddUsername.value='';accountAddPassword.value='';accountAddOpen.value=false;await loadAccountSessions()}catch(error){accountError.value=error.message}finally{accountBusy.value=false}}
@@ -69,7 +72,7 @@ onUnmounted(()=>{dockObserver?.disconnect();cancelAnimationFrame(motionFrame);wi
       <template v-else>
         <header class="group-account-profile"><span class="group-account-avatar"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm-7 8a7 7 0 0 1 14 0" /></svg></span><span><strong>{{ adminSession.user?.displayName }}</strong><small>{{ adminSession.user?.username }} · {{ accessStatus }}</small></span></header>
         <QualityCapsule :state="qualityState" @select="setQuality" @query="queryQuality" />
-        <button v-if="canCast" class="group-account-action group-cast-entry" type="button" aria-label="投屏" @click="castingOpen=true"><span><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></svg>投屏</span><span aria-hidden="true">›</span></button>
+        <button v-if="canCast && castPluginInstalled" class="group-account-action group-cast-entry" type="button" aria-label="投屏" @click="castingOpen=true"><span><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></svg>投屏</span><span aria-hidden="true">›</span></button>
         <section v-if="accountSessions.length>1 || accountSessions.some(account=>account.needsLogin)" class="group-account-list" aria-label="已登录账户"><small>本机账户 · {{ accountSessions.length }}</small><button v-for="account in visibleAccountSessions" :key="account.slotId" type="button" :class="{active:account.slotId===adminSession.accountSlotId}" :disabled="accountBusy || account.slotId===adminSession.accountSlotId" @click="switchAccount(account)"><span class="group-account-avatar small">{{ (account.user?.displayName || account.user?.username || '?').slice(0,1) }}</span><span><strong>{{ account.user?.displayName || account.user?.username }}</strong><small>{{ account.user?.username }} · {{ ({owner:'系统管理员',customer:'现场客户',viewer:'现场查看'}[account.user?.role] || (account.needsLogin ? '需重新登录' : '已登录')) }}</small></span><i>{{ account.needsLogin ? '重新登录 →' : account.slotId===adminSession.accountSlotId ? '当前账户':'切换 →' }}</i></button></section>
         <button v-if="!adminSession.authenticated" class="group-account-action group-account-primary" type="button" @click="requestAdminLogin">解锁设置页面 <span>→</span></button>
         <button v-else-if="canOpenAdmin()" class="group-account-action group-account-primary" type="button" @click="openAdmin">设置页面 <span>→</span></button>

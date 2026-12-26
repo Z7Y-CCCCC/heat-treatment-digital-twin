@@ -1276,18 +1276,24 @@ button:enabled:active {
 }
 
 /* 表格 */
-.data-table { width: 100%; border-collapse: collapse; margin-bottom: 28px; font-size: calc(14px * var(--admin-font-scale, 1)); }
+.data-table {
+    width: 100%; border-collapse: separate; border-spacing: 0; margin-bottom: 24px;
+    font-size: calc(13.5px * var(--admin-font-scale, 1));
+    background: #ffffff; border: 1px solid #e3e9f2; border-radius: 14px; overflow: hidden;
+    box-shadow: 0 2px 10px rgba(27, 47, 79, 0.03);
+}
 .data-table th {
-    text-align: left; padding: 14px 18px; background: #f5f5f7;
-    border-bottom: 1px solid rgba(0, 0, 0, 0.05); color: #515154; font-weight: 600; font-size: calc(13px * var(--admin-font-scale, 1));
+    text-align: left; padding: 13px 16px; background: #f6f8fc;
+    border-bottom: 1px solid #e5ebf3; color: #5b6c83; font-weight: 600; font-size: calc(12.5px * var(--admin-font-scale, 1));
 }
 .data-table td {
-    padding: 16px 18px; border-bottom: 1px solid rgba(0, 0, 0, 0.04); color: #1d1d1f;
-    vertical-align: top;
+    padding: 14px 16px; border-bottom: 1px solid #eef2f7; color: #1e2a3b;
+    vertical-align: middle;
 }
-.data-table tbody tr { transition: background-color 0.2s ease; }
-.data-table tbody tr:hover { background: rgba(0, 0, 0, 0.015); }
+.data-table tbody tr:last-child td { border-bottom: 0; }
+.data-table tbody tr { transition: background-color 0.16s ease; }
+.data-table tbody tr:hover { background: #f8fbff; }
 .data-table code {
-    color: #b01a68; background: rgba(176, 26, 104, 0.06); border: none;
-    padding: 2px 8px; border-radius: 4px; font-family: SFMono-Regular, Consolas, Monaco, monospace; font-size: calc(12px * var(--admin-font-scale, 1));
+    color: #2457a6; background: #edf4ff; border: none;
+    padding: 2px 8px; border-radius: 6px; font-family: SFMono-Regular, Consolas, Monaco, monospace; font-size: calc(12px * var(--admin-font-scale, 1));
 }

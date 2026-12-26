@@ -27,6 +27,9 @@ const PLUGIN_CATALOG_META = Object.freeze([
     name: '现场 PLC 采集插件',
     category: '数据采集 · 后台服务',
     summary: '独立后台服务，直连车间西门子、三菱、欧姆龙、Modbus 与 OPC-UA 设备并持续落库，关闭大屏后仍不间断采集。',
+    unlocks: ['系统设置 → 采集状态（现场采集与工厂开关）', '数据中心 → 实时采集状态条'],
+    installedNotice: '已安装：已在「系统设置 → 采集状态」解锁现场采集与工厂采集开关，并在「数据中心」显示实时采集状态条。',
+    uninstalledNotice: '已卸载：已自动隐藏工厂采集开关与采集状态条，现场数据均已保留。',
     fallbackSizeText: '约 350 MB',
     actionLabel: '前往采集配置',
     permissionPage: 'settings.data'
@@ -36,6 +39,9 @@ const PLUGIN_CATALOG_META = Object.freeze([
     name: '局域网电视投屏插件',
     category: '大屏展示 · 即装即用',
     summary: '内置视频编码器，可将实时 3D 大屏画面无线推送到同一局域网内支持 DLNA / 多屏互动的电视，无需重启大屏。',
+    unlocks: ['系统设置 → 运行与投屏', '大屏右上角账户菜单 → 投屏', '现场操作中心 → 启动与投屏'],
+    installedNotice: '已安装：已在「系统设置 → 运行与投屏」、大屏右上角账户菜单及「现场操作中心」显示投屏功能。',
+    uninstalledNotice: '已卸载：已自动隐藏后台与大屏中的全部投屏入口与面板。',
     fallbackSizeText: '约 158 MB',
     actionLabel: '前往投屏设置',
     permissionPage: 'settings.runtime'
@@ -212,17 +218,21 @@ async function pollOperation(pluginId, operationId, action, handoffToken = '') {
         } else if (pluginId === 'screen-cast') {
           emit('cast-changed', action)
         }
+        const meta = PLUGIN_CATALOG_META.find(item => item.id === pluginId)
+        const completedText = action === 'uninstall'
+          ? (meta?.uninstalledNotice || status.stage || '插件已卸载')
+          : (meta?.installedNotice || status.stage || '插件安装完成')
         operations[pluginId] = {
           operationId,
           action,
           state: 'completed',
           progress: 100,
-          stage: status.stage || (action === 'uninstall' ? '插件已卸载' : '插件安装完成'),
+          stage: completedText,
           detail: '',
           canPause: false,
           canCancel: false
         }
-        globalNotice.value = operations[pluginId].stage
+        globalNotice.value = completedText
         await refreshCatalog()
         return
       }
@@ -449,6 +459,13 @@ onUnmounted(() => {
         </div>
 
         <p class="ep-card-desc">{{ plugin.summary }}</p>
+
+        <div class="ep-unlocks" aria-label="安装后显示的功能入口">
+          <span class="ep-unlocks-label">{{ plugin.installed ? '已启用入口' : '安装后将显示' }}</span>
+          <div class="ep-unlocks-chips">
+            <span v-for="entry in plugin.unlocks" :key="entry" class="ep-unlock-chip">{{ entry }}</span>
+          </div>
+        </div>
 
         <div v-if="plugin.op" class="ep-progress-box" :class="`state-${plugin.op.state}`" role="status" aria-live="polite">
           <div class="ep-progress-head">
@@ -771,6 +788,38 @@ onUnmounted(() => {
   color: #4f6078;
   font-size: calc(12.5px * var(--admin-font-scale, 1));
   line-height: 1.65;
+}
+
+.ep-unlocks {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #f7faff;
+  border: 1px solid #e6eef8;
+}
+
+.ep-unlocks-label {
+  color: #6a7d97;
+  font-size: calc(11px * var(--admin-font-scale, 1));
+  font-weight: 600;
+}
+
+.ep-unlocks-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ep-unlock-chip {
+  padding: 3px 9px;
+  border-radius: 7px;
+  background: #ffffff;
+  border: 1px solid #dbe6f4;
+  color: #2c4a73;
+  font-size: calc(11.5px * var(--admin-font-scale, 1));
+  font-weight: 500;
 }
 
 .ep-progress-box {
