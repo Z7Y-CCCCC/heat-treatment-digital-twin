@@ -372,16 +372,12 @@ unsafe extern "system" fn wnd_proc(
             0
         }
         WM_APP_WAKE_EXISTING => {
-            STATE.with(|cell| {
-                if let Some(rt) = cell.borrow().as_ref() {
-                    send_to_supervisor(
-                        &rt.stdin,
-                        &HostCommand::Action {
-                            action: "show_dashboard".into(),
-                        },
-                    );
-                }
-            });
+            let action = match wparam {
+                1 => "open_collector_center",
+                2 => "open_deployment",
+                _ => "show_dashboard",
+            };
+            dispatch_action(action);
             0
         }
         WM_COMMAND => {
@@ -437,7 +433,14 @@ fn dispatch_action(action: &str) {
 }
 
 fn main() {
-    let instance_guard = match SingleInstanceGuard::acquire_or_wake() {
+    let wake_code = if std::env::args().any(|a| a == "--collector-center") {
+        1
+    } else if std::env::args().any(|a| a == "--configure-deployment") {
+        2
+    } else {
+        0
+    };
+    let instance_guard = match SingleInstanceGuard::acquire_or_wake(wake_code) {
         Ok(Some(guard)) => Some(guard),
         Ok(None) => return,
         Err(_) => return,

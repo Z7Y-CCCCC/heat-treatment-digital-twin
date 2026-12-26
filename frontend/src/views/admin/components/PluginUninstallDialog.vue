@@ -33,6 +33,12 @@ watch(() => state.keepAllData, keep => {
 })
 
 const isCollector = computed(() => props.plugin?.id === 'collector')
+const hasAnyCleanupChoice = computed(() => {
+  if (state.keepAllData) return false
+  return isCollector.value
+    ? (state.removeLocalConfig || state.clearHistory || state.clearPointConfig)
+    : state.clearCastHistory
+})
 const hasDestructiveDbChoice = computed(() => !state.keepAllData && isCollector.value && (state.clearHistory || state.clearPointConfig))
 
 function submit() {
@@ -113,7 +119,7 @@ function submit() {
       <footer class="pu-footer">
         <button type="button" class="pu-btn" @click="emit('cancel')">取消</button>
         <button type="button" class="pu-btn pu-btn-danger" @click="submit">
-          {{ state.keepAllData ? '保留数据并卸载' : '确认卸载并清理所选项' }}
+          {{ hasAnyCleanupChoice ? '确认卸载并清理所选项' : '保留数据并卸载' }}
         </button>
       </footer>
     </div>

@@ -131,6 +131,11 @@ test('desktop-launcher-rs preserves exact original tray menu items and standalon
     assert.match(tray, /"采集运行中心…"/);
     assert.match(tray, /"部署与连接…"/);
     assert.match(tray, /"退出"/);
+    const mainRs = fs.readFileSync(path.join(rsDir, 'src', 'main.rs'), 'utf8');
+    assert.match(mainRs, /--collector-center/);
+    assert.match(mainRs, /--configure-deployment/);
+    assert.match(mainRs, /open_collector_center/);
+    assert.match(mainRs, /open_deployment/);
     const startup = fs.readFileSync(path.join(rsDir, 'src', 'startup_window.rs'), 'utf8');
     assert.match(startup, /ErrorButtonHit/);
     assert.match(startup, /重试启动/);

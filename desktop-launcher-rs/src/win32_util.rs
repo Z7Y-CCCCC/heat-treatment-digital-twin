@@ -38,8 +38,8 @@ pub struct SingleInstanceGuard {
 
 impl SingleInstanceGuard {
     /// Acquires the single-instance mutex. Returns `Ok(None)` if another instance is already running
-    /// (after posting a wake message to bring its dashboard forward).
-    pub fn acquire_or_wake() -> Result<Option<Self>, String> {
+    /// (after posting a wake message with `wake_code` to route the action to the live instance).
+    pub fn acquire_or_wake(wake_code: usize) -> Result<Option<Self>, String> {
         let name = to_wide_null(MUTEX_NAME);
         unsafe {
             let handle = CreateMutexW(null(), 1, name.as_ptr());
@@ -48,7 +48,7 @@ impl SingleInstanceGuard {
             }
             if GetLastError() == ERROR_ALREADY_EXISTS {
                 CloseHandle(handle);
-                wake_existing_instance();
+                wake_existing_instance(wake_code);
                 return Ok(None);
             }
             Ok(Some(Self { handle }))
@@ -67,12 +67,12 @@ impl Drop for SingleInstanceGuard {
     }
 }
 
-pub fn wake_existing_instance() {
+pub fn wake_existing_instance(wake_code: usize) {
     let class_name = to_wide_null(WINDOW_CLASS_NAME);
     unsafe {
         let hwnd: HWND = FindWindowW(class_name.as_ptr(), null());
         if !hwnd.is_null() {
-            PostMessageW(hwnd, WM_APP_WAKE_EXISTING, 0, 0);
+            PostMessageW(hwnd, WM_APP_WAKE_EXISTING, wake_code, 0);
         }
     }
 }
