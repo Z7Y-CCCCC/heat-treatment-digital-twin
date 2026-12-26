@@ -8,6 +8,7 @@ const { createSuiteTestEnvironment } = require('./test-suite-environment.cjs');
 
 const scripts = [
     'production-read-path.test.cjs',
+    'history-capacity-test.cjs', 'telemetry-recovery-test.cjs', 'telemetry-load-test.cjs', 'telemetry-loopback-test.mjs',
     'startup-services.test.cjs', 'simulation-points-test.cjs', 'display-connection-health-test.cjs', 'admin-connection-status-test.cjs', 'point-history-test.cjs', 'point-history-ack-test.cjs', 'history-policy-test.cjs',
     'independent-arrival.test.cjs', 'simple-station-motion-test.cjs', 'loading-port-signals-test.cjs', 'rotating-cart-config-test.cjs', 'schema-ddl-budget-test.cjs', 'bidirectional-transfer-test.cjs',
     'endurance-continuity.test.cjs', 'endurance-memory.test.cjs', 'endurance-mysql-memory.test.cjs', 'endurance-mysql-cleanup.test.cjs', 'endurance-report-io.test.cjs',
@@ -50,7 +51,7 @@ for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => {
 
 async function run(script) {
     const started = Date.now();
-    const logPath = path.join(directory, script.replace(/\.cjs$/, '.log'));
+    const logPath = path.join(directory, script.replace(/\.(?:c|m)?js$/, '.log'));
     const log = fs.createWriteStream(logPath);
     const env = createSuiteTestEnvironment(directory, script);
     let timedOut = false;
