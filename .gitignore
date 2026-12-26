@@ -41,6 +41,11 @@ __pycache__/
 *.db
 *.db-wal
 *.db-shm
+*.db.reserve
+*.db.reserve-journal
+*.db.history
+*.db.history-wal
+*.db.history-shm
 *.sqlite
 *.sqlite3
 *.sql.gz

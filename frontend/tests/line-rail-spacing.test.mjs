@@ -64,7 +64,7 @@ test('rail translation rigidly moves enabled start/end/station geometry without 
 test('the real line-parent field handler applies the delta to carrier origin and its enabled movement before one save', async () => {
   const source = parse(await readFile(new URL('../src/views/AdminPanel.vue', import.meta.url), 'utf8')).descriptor.scriptSetup.content
   const ast = parseJavaScript(source, { sourceType: 'module' })
-  const names = ['changeLineRailSpacing', 'touchLineLayout', 'applyLineLayoutDraft', 'buildDeviceLayoutBindingPatch', 'patchBoundDevicesForLayoutItem']
+  const names = ['changeLineRailSpacing', 'touchLineLayout', 'applyLineLayoutDraft', 'buildDeviceLayoutBindingPatch']
   const functions = names.map(name => { const node = ast.program.body.find(n => n.type === 'FunctionDeclaration' && n.id?.name === name); assert.ok(node); return source.slice(node.start, node.end) }).join('\n')
   const line = ref({ id: 'L', workshop_id: 'W', layout: layout() }), devices = ref([{ id: 'cart', line_id: 'L', coordinate_space: 'line_local', pos_x: -20, pos_z: 2, instance_config: JSON.stringify({ role: 'transfer_cart', railLineId: 'L', railId: 'rail', workshop_id: 'W', movement: movement() }) }])
   const errors = [], dependencies = { selectedLineEditor: line, devices, canAdminPage: () => true, lineDeviceLayoutBusy: ref(false),

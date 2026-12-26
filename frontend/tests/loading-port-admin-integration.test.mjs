@@ -50,7 +50,7 @@ test('model selector keeps the previous model after declined/invalid changes and
   allow = true; event.target.value = 'new'; await change(event)
   assert.equal(event.target.value, 'new'); assert.equal(selectedPreviewModelId.value, 'new'); assert.deepEqual(calls, ['new', 'new'])
 
-  const previewSource = panel.slice(panel.indexOf('async function previewExistingModel('), panel.indexOf('async function openModelLoadingPorts('))
+  const previewSource = panel.slice(panel.indexOf('async function previewExistingModel('), panel.indexOf('async function changeLoadingPortModel('))
   assert.ok(previewSource.startsWith('async function previewExistingModel('))
   assert.doesNotMatch(previewSource + source, /adminApi\.|saveDeviceLoadingPorts|saveModelLoadingPorts/)
   const selected = { value: 'old' }, guards = [], status = { value: '' }, saving = { value: false }, locked = { value: false }

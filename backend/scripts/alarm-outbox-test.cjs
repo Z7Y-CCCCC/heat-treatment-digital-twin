@@ -62,6 +62,230 @@ async function check(name, callback) {
 
 async function main() {
     db = await database.getDb();
+    const factory = 'factory_default';
+    const pointFrame = (id,active,timestamp,text='fault') => [{
+        furnace_id:id,communicationOnline:true,status:{bj1:active},quality:{status:{bj1:'good'}},
+        pointMeta:{'status.bj1':{id:'99',name:'bj1',point_kind:'alarm',sample_interval_ms:1000,timestamp,alarm_text:text}}
+    }];
+    const readEdges = id => db.all('SELECT value,collector_event_id FROM event_logs WHERE source_id=? ORDER BY id',[id]);
+    async function verifyPair(id,start,end) {
+        const rows=await readEdges(id);
+        assert.equal(rows.length,2);
+        assert.equal(new Set(rows.map(r=>r.collector_event_id)).size,2);
+        const [trigger,recovery]=rows.map(alarmEventDetails);
+        assert.deepEqual(trigger,recovery);
+        assert.equal(trigger.alarm_started_at,new Date(start).toISOString());
+        assert.equal(trigger.alarm_ended_at,new Date(end).toISOString());
+    }
+    for (const fault of ['readonly','full']) await check('real SQLite business '+fault+' retains both transitions until delivery',async()=>{
+        const id='business-'+fault, outbox=journal(id), time=Date.now()-500;
+        const Database=require('better-sqlite3');
+        const blocked=new Database(process.env.SQLITE_FILE,{fileMustExist:true,readonly:fault==='readonly'});
+        if (fault==='full') blocked.pragma('max_page_count='+blocked.pragma('page_count',{simple:true}));
+        const engine=engineWithDatabase({
+            get:(sql,params)=>blocked.prepare(sql).get(params),
+            run:(sql,params)=>blocked.prepare(sql).run(params)
+        },outbox);
+        engine.currentMode='integrated_plc';
+        try {
+            await assert.rejects(engine._recordAlarmEvents(pointFrame(id,true,time,'满'.repeat(3999))),
+                {code:fault==='full'?'SQLITE_FULL':'SQLITE_READONLY'});
+            await engine._recordAlarmEvents(pointFrame(id,false,time+100));
+            assert.equal(outbox.pending(factory),2);
+            assert.equal(engine.getStatus().eventStorageStatus.status,'error');
+            assert.equal((await readEdges(id)).length,0);
+        } finally {await engine.stop(); blocked.close();}
+        const recovered=engineWithDatabase(db,outbox);
+        recovered.currentMode='simulation';
+        await recovered._drainAlarmEvents();
+        await recovered._drainAlarmEvents();
+        await verifyPair(id,time,time+100);
+        assert.ok((await readEdges(id)).every(row=>!row.collector_event_id.startsWith('sim:')));
+        assert.equal(outbox.pending(factory),0);
+        await recovered.stop();
+    });
+    await check('hard exits after reserve commit, replay commit and business commit do not lose or duplicate a pulse',async()=>{
+        const id='fault-power',filename=path.join(directory,id+'.db'),time=Date.now()-500;
+        const childCode=`
+            const fs=require('node:fs');
+            const [stage,filename,marker,start]=process.argv.slice(1);
+            const outbox=new (require('../services/alarmOutbox').AlarmOutbox)(filename);
+            function crash(){
+                fs.writeFileSync(marker,stage);
+                process.kill(process.pid,'SIGKILL');
+            }
+            if(stage==='reserve'){
+                outbox.database.pragma('query_only=ON');
+                for (const alarm of [true,false]) {
+                    try {
+                        outbox.record('factory_default',[{deviceId:'fault-power',deviceName:'A',pointId:'99',pointName:'bj1',
+                            alarmText:'power',alarm,quality:'good',condition:'!=0',sourceMode:'integrated_plc',
+                            occurredAt:Number(start)+(alarm?0:100)}]);
+                    } catch(error) { if (!error.heldBatches) throw error; }
+                }
+                if(outbox.held('factory_default')===2) crash();
+            } else if(stage==='replay'){
+                outbox.releaseHeld={run:crash};
+                outbox.replayHeld('factory_default');
+            } else {
+                const database=require('../db/database');
+                const client=new (require('better-sqlite3'))(process.env.SQLITE_FILE,{fileMustExist:true});
+                client.pragma('synchronous=FULL');
+                database.getDb=async()=>({
+                    get:(sql,params)=>client.prepare(sql).get(params),
+                    run:(sql,params)=>client.prepare(sql).run(params)
+                });
+                const Engine=require('../services/dataEngine');
+                const engine=new Engine({},{alarmOutbox:()=>outbox});
+                outbox.acknowledge=crash;
+                engine._drainAlarmEvents().catch(error=>{console.error(error);process.exitCode=1;});
+            }`;
+        for (const stage of ['reserve','replay','business']) {
+            const marker=path.join(directory,stage+'.marker');
+            const child=spawnSync(process.execPath,['-e',childCode,stage,filename,marker,String(time)],
+                {cwd:__dirname,windowsHide:true,timeout:15000,encoding:'utf8'});
+            assert.ifError(child.error);
+            assert.ok(fs.existsSync(marker),child.stderr);
+            assert.equal(fs.readFileSync(marker,'utf8'),stage);
+            assert.notEqual(child.status,0);
+            if (stage==='reserve') await assert.rejects(snapshotAlarmOutbox(filename,path.join(directory,'incomplete.db')),/应急报警/);
+        }
+        assert.equal((await readEdges(id)).length,1);
+        const recovered=journal(id),engine=engineWithDatabase(db,recovered);
+        assert.equal(recovered.pending(factory),2);
+        await engine._drainAlarmEvents();
+        await engine._drainAlarmEvents();
+        await verifyPair(id,time,time+100);
+        assert.equal(recovered.pending(factory),0);
+        assert.equal(recovered.held(factory),0);
+        assert.equal(recovered.database.pragma('quick_check',{simple:true}),'ok');
+        await engine.stop();
+    });
+    for(const fault of ['readonly','full']) await check('short point alarm survives journal '+fault+' without a repeat PLC sample', async()=>{
+        const id='fault-journal-'+fault, outbox=journal(id), engine=engineWithDatabase(db,outbox);
+        const time=Date.now()-500;
+        engine.currentMode='integrated_plc';
+        const limit=outbox.database.pragma('page_count',{simple:true});
+        outbox.database.pragma(fault==='full'?'max_page_count='+limit:'query_only=ON');
+        const trigger=pointFrame(id,true,time,'警'.repeat(3900));
+        await assert.rejects(engine._recordAlarmEvents(trigger),{code:fault==='full'?'SQLITE_FULL':'SQLITE_READONLY'});
+        assert.equal(engine.getStatus().eventStorageStatus.status,'error');
+        assert.ok(engine.alarmRetryTimer,'local write failure must schedule its own retry');
+        assert.equal(engine.getStatus().eventStorageStatus.heldBatches,1);
+        for(let index=1;index<=20;index++) {
+            await assert.rejects(engine._recordAlarmEvents(pointFrame(id,true,time+index)));
+        }
+        assert.equal(outbox.held(factory),1,'unchanged samples must not fill the reserve');
+        await assert.rejects(engine._recordAlarmEvents(pointFrame(id,false,time+100)));
+        assert.equal(outbox.held(factory),2);
+        assert.equal((await readEdges(id)).length,0);
+        outbox.database.pragma(fault==='full'?'max_page_count=100000':'query_only=OFF');
+        if(fault==='readonly') {
+            const until=Date.now()+6000;
+            while (engine.eventStorageStatus.status!=='healthy' && Date.now()<until)
+                await new Promise(resolve=>setTimeout(resolve,50));
+        } else await retryNow(engine);
+        await verifyPair(id,time,time+100);
+        assert.equal(outbox.pending(factory),0);
+        assert.equal(engine.getStatus().eventStorageStatus.status,'healthy');
+        await engine.stop();
+    });
+    await check('reserve replay yields between batches and preserves every alternating edge',async()=>{
+        const id='fault-burst',outbox=journal(id),engine=engineWithDatabase(db,outbox),time=Date.now()-500;
+        engine.currentMode='integrated_plc';
+        outbox.database.pragma('query_only=ON');
+        for(let i=0;i<40;i++) await assert.rejects(engine._recordAlarmEvents(pointFrame(id,i%2===0,time+i)));
+        assert.equal(outbox.held(factory),40);
+        outbox.database.pragma('query_only=OFF');
+        const draining=retryNow(engine);
+        assert.equal(outbox.held(factory),24);
+        await draining;
+        const rows=await readEdges(id);
+        assert.equal(rows.length,40);
+        assert.equal(new Set(rows.map(r=>r.collector_event_id)).size,40);
+        assert.equal(new Set(rows.map(r=>alarmEventDetails(r).alarm_occurrence_id)).size,20);
+        assert.equal(outbox.held(factory),0);
+        assert.equal(outbox.pending(factory),0);
+        await engine.stop();
+    });
+    await check('both journals unavailable: a failed write cannot be silently relabelled healthy',async()=>{
+        const id='both-blocked',outbox=journal(id),engine=engineWithDatabase(db,outbox);
+        outbox.database.pragma('query_only=ON');
+        outbox.reserve.pragma('query_only=ON');
+        const time=Date.now()-500;
+        await assert.rejects(engine._recordAlarmEvents(pointFrame(id,true,time)),/未持久化/);
+        await assert.rejects(engine._recordAlarmEvents(pointFrame(id,false,time+100)),/未持久化/);
+        assert.equal(engine.eventStorageStatus.status,'error');
+        assert.equal(engine.eventStorageStatus.volatileBatches,2);
+        assert.equal((await readEdges(id)).length,0);
+        outbox.database.pragma('query_only=OFF');
+        outbox.reserve.pragma('query_only=OFF');
+        await retryNow(engine);
+        await verifyPair(id,time,time+100);
+        assert.equal(engine.eventStorageStatus.volatileBatches,0);
+        assert.equal(engine.eventStorageStatus.status,'healthy');
+        await engine.stop();
+    });
+    await check('recovery update and recovery insert roll back together on a failed second write',async()=>{
+        const id='fault-partial', outbox=journal(id), engine=engineWithDatabase(db,outbox),time=Date.now()-500;
+        await engine._recordAlarmEvents(pointFrame(id,true,time));
+        await db.run("CREATE TRIGGER block_recovery BEFORE INSERT ON event_logs WHEN NEW.source_id='fault-partial' BEGIN SELECT RAISE(ABORT,'injected insert failure'); END");
+        try {
+            await assert.rejects(engine._recordAlarmEvents(pointFrame(id,false,time+100)),/injected insert failure/);
+            assert.equal(outbox.pending(factory),1);
+            assert.equal(alarmEventDetails((await readEdges(id))[0]).alarm_ended_at,null,'no half-committed recovery');
+        } finally { await db.run('DROP TRIGGER block_recovery'); }
+        await retryNow(engine);
+        await verifyPair(id,time,time+100);
+        await engine.stop();
+    });
+    await check('fault injection: PLC outage, mode round trip, journal reopen and delayed false preserve one real occurrence', async () => {
+        const id='fault-roundtrip', factory='factory_default', start=Date.now()-3000;
+        const {disconnectedFrame, observedFields}=require('../services/pointReadQuality');
+        const plc='integrated_plc', sim='simulation';
+        let outbox=journal(id), engine=engineWithDatabase(db,outbox);
+        function frame(value,offset,quality='good') {
+            const timestamp=start+offset;
+            return {furnace_id:id,communicationOnline:true,timestamp,status:{bj1:value},
+                quality:{status:{bj1:quality}},pointMeta:{'status.bj1':{
+                    id:'123',name:'bj1',point_kind:'alarm',sample_interval_ms:100,timestamp
+                }}};
+        }
+        const send=async (mode,sample)=>{
+            engine.currentMode=mode;
+            await engine._recordAlarmEvents([sample]);
+            assert.equal(outbox.pending(factory),0);
+        };
+        const rows=()=>db.all('SELECT collector_event_id,value FROM event_logs WHERE source_id=? ORDER BY id',[id]);
+        await send(plc,frame(true,0));
+        await send(plc,disconnectedFrame(frame(false,100)));
+        await send(plc,frame(false,200,'bad'));
+        await send(plc,{...frame(false,300),[observedFields]:{}});
+        await send(sim,frame(false,400));
+        await send(sim,frame(true,500));
+        await send(sim,frame(false,600));
+        const first=await rows();
+        assert.equal(first.length,3);
+        assert.equal(alarmEventDetails(first[0]).alarm_active,true);
+        assert.equal(alarmEventDetails(first[0]).alarm_ended_at,null);
+        assert.ok(first.slice(1).every(r=>r.collector_event_id.startsWith('sim:')));
+        await engine.stop();
+        outbox.close();journals.splice(journals.indexOf(outbox),1);
+        outbox=journal(id);engine=engineWithDatabase(db,outbox);
+        await send(plc,frame(true,1000));
+        await send(plc,frame(false,800));
+        assert.equal((await rows()).length,3,'late false is not a recovery');
+        await send(plc,frame(false,1500));
+        await send(plc,frame(false,1600));
+        const final=await rows();
+        assert.equal(final.length,4);
+        const events=final.map(alarmEventDetails);
+        assert.equal(events[0].alarm_occurrence_id,events[3].alarm_occurrence_id);
+        assert.notEqual(events[0].alarm_occurrence_id,events[1].alarm_occurrence_id);
+        assert.equal(events[0].alarm_started_at,new Date(start).toISOString());
+        assert.equal(events[0].alarm_ended_at,new Date(start+1500).toISOString());
+        assert.equal(events[1].alarm_ended_at,new Date(start+600).toISOString());
+    });
     await check('point trigger conditions distinguish zero, nonzero, booleans, legacy thresholds and invalid readings', async () => {
         for (const [value, expected] of [[0,false],[false,false],[1,true],[true,true],[2,true],[-3,true],['0',false],['2',true]]) {
             assert.equal(evaluateAlarm(value), expected);

@@ -6,7 +6,8 @@ const { listDataSets } = require('./dataSets');
 const { mergeBuiltinModels } = require('./builtinModels');
 const { effectiveInspection } = require('./deviceInspection');
 const { deviceLineId } = require('./deviceLineUnits');
-const { normalizeRecordTimestamp: timestamp } = require('./dataRecordTime');
+const { factoryDevices, factoryPoints } = require('./factoryRead');
+const { liveQuality } = require('./pointReadQuality');
 const KEY = 'data_center_catalog_v1';
 const DEFAULT_CATEGORIES = Object.freeze([
     { id: 'device', name: '设备资料', builtin: true },
@@ -29,15 +30,6 @@ function deviceStatusText(status = {}) {
     if (status.quality === 'stale') return '数据已过期';
     if (status.online === false) return '数据异常 / 未连接';
     return status.quality === 'good' ? '数据正常' : '暂无实时数据';
-}
-function previewQuality(live, point, frame) {
-    let quality = ['good','bad','stale','unknown','disabled','empty'].includes(live?.quality) ? live.quality : 'unknown';
-    if (frame?.deviceStatus?.online === false || frame?.deviceStatus?.quality === 'bad') quality = 'bad';
-    else if (frame?.deviceStatus?.quality === 'stale') quality = 'stale';
-    const updatedAt = timestamp(live?.lastReadAt);
-    if (quality === 'good' && (!updatedAt || Date.parse(updatedAt) > Date.now() + 5000)) quality = 'unknown';
-    else if (quality === 'good' && Date.now() - Date.parse(updatedAt) > Math.max(6000, Number(point.sample_interval_ms || 1000) * 3)) quality = 'stale';
-    return { quality, lastReadAt: updatedAt };
 }
 function displayName(value, label = '名称') {
     if (typeof value !== 'string' || !value.trim() || value.trim().length > 100 || /[\u0000-\u001f\u007f]/.test(value)) throw error(`${label}请填写 1–100 个字符`);
@@ -88,8 +80,7 @@ async function scopedDevices(db, factoryId, deviceId = '') {
     const workshops = await db.all('SELECT id,name FROM workshops WHERE factory_id=? ORDER BY sort_order,id', [factoryId]);
     const lines = await db.all('SELECT l.id,l.name,l.workshop_id FROM `lines` l JOIN workshops w ON w.id=l.workshop_id WHERE w.factory_id=? ORDER BY l.sort_order,l.id', [factoryId]);
     const byWorkshop = new Map(workshops.map(w => [String(w.id), w])), byLine = new Map(lines.map(l => [String(l.id), l]));
-    const rows = deviceId ? [await db.get('SELECT * FROM devices WHERE id=?', [deviceId])].filter(Boolean)
-        : await db.all('SELECT * FROM devices ORDER BY line_id,sort_order,id');
+    const rows = await factoryDevices(db, factoryId, { deviceId });
     const devices = rows.flatMap(d => {
         const instance = parseObject(d.instance_config), lineId = deviceLineId(d, instance);
         // Primary/rail/lane association follows the same precedence as the scene.
@@ -135,18 +126,14 @@ async function buildCatalog(factoryId, deviceId = '', state = null, previewDevic
         item({ id: 'internal_device_status', tableId: 'internal_connection', label: '数据状态', categoryId: 'realtime', sourceType: 'internal', type: 'string', objectScope: 'device',
             binding: { mode: 'runtime', path: 'deviceInfo.dataStatus', deviceScope: 'current' }, tooltipBinding: { mode: 'runtime', path: 'hover.device.status', deviceScope: 'current' } });
     }
-    const allPoints = [];
-    for (let offset = 0; offset < devices.length; offset += 400) {
-        const ids = devices.slice(offset, offset + 400).map(d => d.id);
-        allPoints.push(...await db.all(`SELECT * FROM data_points WHERE device_id IN (${ids.map(() => '?').join(',')}) ORDER BY device_id,id`, ids));
-    }
+    const allPoints = await factoryPoints(db, devices);
     const readable = allPoints.filter(p => String(p.access_type || 'READ').toUpperCase() === 'READ');
     const runtime = new Map();let previewFrame = null;
     // Fetch only the selected sample's existing owned live frame. Definitions'
     // saved quality/value are never evidence of a healthy current reading.
     if (options.runtimePreview !== false && previewDevice && global.dataEngine?.getPointRuntimeValues) {
         try {
-            const frame = await global.dataEngine.getPointRuntimeValues(previewDevice.id, readable.filter(p => String(p.device_id) === previewDevice.id), factoryId);
+            const frame = await global.dataEngine.getPointRuntimeValues(previewDevice.id, readable.filter(p => String(p.device_id) === previewDevice.id), factoryId, { compact: true });
             if (frame?.deviceStatus?.deviceId && String(frame.deviceStatus.deviceId) !== previewDevice.id) throw new Error('预览设备与采集帧不匹配');
             previewFrame = frame;
             for (const p of frame.points || []) if (String(p.device_id ?? previewDevice.id) === previewDevice.id) runtime.set(String(p.id), p);
@@ -161,10 +148,10 @@ async function buildCatalog(factoryId, deviceId = '', state = null, previewDevic
         const categoryId = p.category === 'alarm' || /^alarm(?:_|$)/.test(p.point_kind || '') || p.alarm_record_role || /^bj\d+$/i.test(p.name || '') ? 'alarms' : 'realtime';
         const tableId = stableId('plc', device.id);
         if (!tableIds.has(tableId)) table({ id: tableId, name: `${device.name || device.id} · 采集点位`, sourceType: 'plc', categoryId: 'realtime', objectScope: 'device', deviceId: device.id, deviceName: device.name, description: `${device.workshopName}${device.lineName ? ' / ' + device.lineName : ''}` });
-        const live = runtime.get(String(p.id)), { quality,lastReadAt } = previewQuality(live, p, String(p.device_id) === previewDevice?.id ? previewFrame : null);
+        const live = runtime.get(String(p.id)), { quality, qualityReason, updatedAt: lastReadAt } = liveQuality(live, p, String(p.device_id) === previewDevice?.id ? previewFrame : null);
         const pointDataType = String(p.data_type || '').toUpperCase();
         item({ id: stableId('point', p.id), tableId, label: p.label || p.display_name || p.name, categoryId, sourceType: 'plc', type: pointDataType === 'BOOL' ? 'boolean' : ['STRING','CHAR','DT','DTZ','DTL','DTLZ'].includes(pointDataType) ? 'string' : 'number', unit: p.unit || '', objectScope: 'device', deviceId: device.id, deviceName: device.name, pointKey,
-            previewValue: quality === 'good' ? live?.value ?? null : null, quality, plcAddress:p.plc_tag || '', lastReadAt,
+            previewValue: quality === 'good' ? live?.value ?? null : null, quality, qualityReason, plcAddress:p.plc_tag || '', lastReadAt,
             binding: { mode: 'plc', pointId: String(p.id), deviceId: device.id, pointKey, path: pointKey, deviceScope: 'fixed', requireConfiguredPoint: true },
             tooltipBinding: { mode: 'plc', pointKey, path: pointKey, deviceScope: 'current', requireConfiguredPoint: true } });
     }

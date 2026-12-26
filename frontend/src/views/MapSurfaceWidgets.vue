@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onMounted, onUnmounted, provide, reactive, ref, watch } from 'vue'
 import { API_BASE } from '../runtime/backendEndpoint.js'
+import { createPointValueIndex } from '../runtime/pointValueIndex.js'
 import { adminFetch, adminSession } from '../runtime/adminSession.js'
 import { applyVisibilityAction } from '../runtime/dashboardRules.js'
 import { MAP_SURFACE_VIEW_IDS } from '../runtime/dashboardSchema.js'
@@ -38,21 +39,18 @@ const groupVisibility = reactive({})
 const currentView = computed(() => props.document?.scene?.views?.find(view => view.id === props.viewId))
 const runtimeContext = computed(() => ({ viewId: props.viewId, viewMode: 'custom', regionCode:props.mapData.code || '', regionLevel:props.mapData.level || '', factoryId: props.factoryId, sceneId:props.document?.sceneId || '' }))
 const canvas = computed(() => props.document?.canvas || { width: 1920, height: 1080 })
-const pointValues = computed(() => {
-  const result = {}
-  for (const workshop of props.config?.workshops || []) for (const line of workshop.lines || []) for (const device of line.devices || []) {
-    const reading = props.dataStore?.deviceDataMap?.[device.id] || {}
-    for (const point of device.dataPoints || []) {
-      const category = point.category || 'analog'
-      const field = point.value_role || point.name
-      const value = reading?.[category]?.[field]
-      const record = { ...point, value, device_id: device.id, quality: reading?.quality?.[category]?.[field] || 'bad', lastReadAt: reading.pointMeta?.[`${category}.${field}`]?.lastReadAt || reading.timestamp || null }
-      result[String(point.id)] = record
-      result[`${device.id}:${point.id}`] = record
-    }
-  }
-  return result
-})
+const pointIndex = createPointValueIndex(reactive)
+const pointDevices = computed(() => (props.config?.workshops || []).flatMap(workshop => [
+  ...(workshop.devices || []),
+  ...(workshop.lines || []).flatMap(line => line.devices || [])
+]).map(device => ({
+  id: device.id, points: device.dataPoints || [], revision: JSON.stringify(device.dataPoints || [])
+})))
+watch(() => pointDevices.value.map(device => ({ ...device, frame: props.dataStore?.deviceDataMap?.[device.id],
+  receivedAt: props.dataStore?.deviceStatusMap?.[device.id]?.lastSeen })),
+  rows => pointIndex.update(rows), { immediate: true })
+watch(playbackNow, now => pointIndex.expire(now))
+const pointValues = computed(() => pointIndex.records)
 const surfaceWidgets = computed(() => {
   if (!MAP_SURFACE_VIEW_IDS.has(props.viewId) || !currentView.value || runtimeViewHidden(currentView.value)) return []
   return (props.document?.widgets || [])

@@ -1,4 +1,5 @@
 const fs = require('fs');
+const assert = require('node:assert/strict');
 const path = require('path');
 const Database = require('better-sqlite3');
 const WebSocket = require('ws');
@@ -69,6 +70,9 @@ function configureTestDatabase(filename, s7Port) {
             for (const point of TEST_POINTS) {
                 insert.run(DEVICE_ID, point.name, point.label, point.address, point.type, point.unit || '', point.category, point.name, point.interval);
             }
+            // Only the generated fixture doubles the BOOL test bit as an alarm.
+            if (!process.env.PLC_TEST_SOURCE_DB)
+                db.prepare("UPDATE data_points SET point_kind='alarm' WHERE device_id=? AND name='running'").run(DEVICE_ID);
         });
         configure();
         const integrity = db.pragma('quick_check', { simple: true });
@@ -76,6 +80,53 @@ function configureTestDatabase(filename, s7Port) {
     } finally {
         db.close();
     }
+}
+
+function alarmProbe(filename) {
+    const db = new Database(filename, {readonly:true,fileMustExist:true});
+    try {
+        const {id}=db.prepare("SELECT id FROM data_points WHERE device_id=? AND name='running'").get(DEVICE_ID);
+        const rows=db.prepare("SELECT value FROM event_logs WHERE source_id=? AND event_type='alarm' AND collector_event_id NOT LIKE 'sim:%' ORDER BY id").all(DEVICE_ID);
+        const events=rows.map(row=>JSON.parse(row.value)).filter(event=>String(event.pointId)===String(id));
+        return {id,events,last:events.at(-1)};
+    } finally {db.close();}
+}
+
+async function exerciseAlarmModes(filename, controlPort, frames, initial) {
+    const put=(url,body)=>requestJson(backendOrigin+'/api/'+url,{method:'PUT',headers:{
+        'X-Factory-ID':'factory_default'
+    },body:JSON.stringify(body)});
+    const assertStillActive=()=>{
+        const current=alarmProbe(filename);
+        assert.equal(current.events.length,initial.events.length);
+        assert.equal(current.last.occurrenceId,initial.last.occurrenceId);
+        assert.equal(current.last.endedAt,null);
+        assert.equal(current.last.active,true);
+    };
+    assertStillActive();
+    const latest=()=>frameDevice(frames.at(-1));
+    const originalSession=latest().sessionId;
+    await put('collector/mode',{mode:'simulation',expectedMode:'integrated_plc'});
+    await waitUntil(()=>latest()?.sourceMode==='simulation',15000,'simulation stream');
+    await put('datapoints/'+initial.id+'/simulation',{value:false});
+    await waitUntil(()=>latest()?.sourceMode==='simulation' && latest().status?.running===false
+        && latest().quality.status.running==='good',10000,'simulated false on alarm bit');
+    const simSession=latest().sessionId;
+    assert.ok(simSession>originalSession);
+    assertStillActive();
+    await put('collector/mode',{mode:'integrated_plc',expectedMode:'simulation'});
+    await waitUntil(()=>latest()?.sourceMode==='integrated_plc' && latest().sessionId>simSession
+        && latest().status?.running===true && latest().quality.status.running==='good',15000,'new live session, same alarm');
+    assertStillActive();
+    await writePoint(controlPort,2,'bool',false);
+    await waitUntil(()=>alarmProbe(filename).events.length>initial.events.length,8000,'field recovery persisted');
+    const final=alarmProbe(filename);
+    assert.equal(final.events.length,initial.events.length+1);
+    assert.equal(final.last.occurrenceId,initial.last.occurrenceId);
+    assert.equal(final.last.active,false);
+    assert.ok(final.last.endedAt>initial.last.startedAt);
+    assert.equal(final.events.at(-2).endedAt,final.last.endedAt);
+    return {sameOccurrence:true,startedAt:initial.last.startedAt,endedAt:final.last.endedAt};
 }
 
 function startSimulator(s7Port, controlPort, logName) {
@@ -277,6 +328,8 @@ async function main() {
         const frameGaps = stableFrames.slice(1).map((entry, index) => entry.receivedAt - stableFrames[index].receivedAt);
         const expectedMinimumFrames = Math.floor(STABILITY_MS / 600);
 
+        const activeAlarm=process.env.PLC_TEST_SOURCE_DB ? null : alarmProbe(databaseFile);
+        if (activeAlarm) assert.equal(activeAlarm.last?.active,true,'fixture alarm active before outage');
         const outageAt = Date.now();
         await forceStop(simulator);
         simulator = null;
@@ -293,6 +346,7 @@ async function main() {
             return TEST_POINTS.every(point => latest?.quality?.[point.category]?.[point.name] === 'bad');
         }, 8000, 'all S7 point qualities bad after outage');
 
+        if (activeAlarm) assert.deepEqual(alarmProbe(databaseFile),activeAlarm,'outage is not a recovery');
         const restartAt = Date.now();
         simulator = startSimulator(s7Port, controlPort, 'simulator-after-outage.log');
         await waitForHttp(`http://127.0.0.1:${controlPort}/health`, 15000);
@@ -352,6 +406,7 @@ async function main() {
                 postRecoveryP95Ms: percentile(postRecoveryLatencies, 95)
             }
         };
+        if (activeAlarm) metrics.alarmRoundTrip=await exerciseAlarmModes(databaseFile,controlPort,frames,activeAlarm);
         const checks = {
             allSevenTypesAndBoundaryValues: pointValueChecks.length === TEST_POINTS.reduce((sum, point) => sum + point.values.length, 0),
             allPointQualitiesBadDuringOutage: true,

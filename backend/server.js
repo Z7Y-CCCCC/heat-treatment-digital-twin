@@ -40,6 +40,7 @@ const { stringifyModelMetadata } = require('./services/modelAssetMetadata');
 const { withModelImportLock, findDuplicateModel } = require('./services/modelDuplicates');
 const { assertModelPublishPermission } = require('./services/modelPublicationPermission');
 const { getInspectionPresets } = require('./services/inspectionPresets');
+const { factoryDevices, factoryPoints, publicDevice } = require('./services/factoryRead');
 const { publicProtocolDefinitions } = require('./services/plcProtocolConfig');
 const {
     createSiteBackup,
@@ -506,46 +507,48 @@ app.get('/api/plc/points/realtime', async (req, res) => {
         const deviceId = String(req.query.device_id || '').trim();
 
         const db = await getDb();
-        const workshops = await db.all('SELECT id FROM workshops WHERE factory_id = ?', [req.factoryId]);
-        const workshopIds = new Set(workshops.map(row => String(row.id)));
-        const lines = await db.all(`SELECT l.id FROM \`lines\` l JOIN workshops w ON w.id = l.workshop_id WHERE w.factory_id = ?`, [req.factoryId]);
-        const lineIds = new Set(lines.map(row => String(row.id)));
-        const candidates = deviceId
-            ? [await db.get('SELECT * FROM devices WHERE id = ?', [deviceId])].filter(Boolean)
-            : await db.all('SELECT * FROM devices ORDER BY line_id, sort_order ASC');
-        const devices = candidates.filter(device => {
-            if (lineIds.has(String(device.line_id || ''))) return true;
-            if (device.line_id) return false;
-            let config = {};
-            try { config = typeof device.instance_config === 'object' ? device.instance_config : JSON.parse(device.instance_config || '{}'); } catch { /* invalid legacy configuration */ }
-            return workshopIds.has(String(config.workshop_id || config.workshopId || ''));
-        });
+        res.setHeader('Cache-Control', 'no-store');
+        const devices = (await factoryDevices(db, req.factoryId, { deviceId })).map(publicDevice);
 
         if (deviceId && !devices.length) {
             return res.status(404).json({ error: '设备不存在' });
         }
 
-        const scopedDeviceIds = devices.map(device => String(device.id));
-        const allPoints = scopedDeviceIds.length
-            ? await db.all(`SELECT * FROM data_points WHERE device_id IN (${scopedDeviceIds.map(() => '?').join(',')}) ORDER BY device_id, id ASC`, scopedDeviceIds)
-            : [];
+        const allPoints = await factoryPoints(db, devices);
         const pointsByDevice = new Map();
         allPoints.forEach(point => {
             if (!pointsByDevice.has(point.device_id)) pointsByDevice.set(point.device_id, []);
             pointsByDevice.get(point.device_id).push(point);
         });
 
-        const runtimeDevices = [];
-        for (const device of devices.filter(Boolean)) {
-            const points = pointsByDevice.get(device.id) || [];
-            const runtime = global.dataEngine?.getPointRuntimeValues
-                ? await global.dataEngine.getPointRuntimeValues(device.id, points, req.factoryId)
-                : {
-                    deviceStatus: null,
-                    snapshotTimestamp: null,
-                    points: points.map(point => ({ ...point, value: null, quality: 'bad' }))
-                };
-            runtimeDevices.push({
+        const validDevices = devices.filter(Boolean);
+        let runtimes;
+        if (global.dataEngine?.getDevicesPointRuntimeValues) {
+            runtimes = await global.dataEngine.getDevicesPointRuntimeValues(
+                validDevices.map(device => ({ deviceId: device.id, points: pointsByDevice.get(device.id) || [] })),
+                req.factoryId,
+                { maxConcurrency: 4, totalTimeoutMs: 5000, perDeviceTimeoutMs: 2000 }
+            );
+        } else {
+            runtimes = [];
+            for (const device of validDevices) {
+                const points = pointsByDevice.get(device.id) || [];
+                runtimes.push(global.dataEngine?.getPointRuntimeValues
+                    ? await global.dataEngine.getPointRuntimeValues(device.id, points, req.factoryId)
+                    : {
+                        deviceStatus: null,
+                        snapshotTimestamp: null,
+                        points: points.map(point => ({ ...point, value: null, quality: 'bad' }))
+                    });
+            }
+        }
+        const runtimeDevices = validDevices.map((device, index) => {
+            const runtime = runtimes[index] || {
+                deviceStatus: null,
+                snapshotTimestamp: null,
+                points: (pointsByDevice.get(device.id) || []).map(point => ({ ...point, value: null, quality: 'bad' }))
+            };
+            return {
                 device,
                 sourceMode: runtime.sourceMode || null,
                 deviceStatus: runtime.deviceStatus,
@@ -556,8 +559,8 @@ app.get('/api/plc/points/realtime', async (req, res) => {
                     device_name: device.name,
                     device_status: runtime.deviceStatus?.status || null
                 }))
-            });
-        }
+            };
+        });
 
         const latestSnapshot = runtimeDevices
             .map(item => Number(item.snapshotTimestamp || 0))

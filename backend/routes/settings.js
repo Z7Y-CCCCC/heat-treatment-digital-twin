@@ -29,6 +29,7 @@ const FACTORY_SETTING_KEYS = new Set([
 ]);
 
 function normalizeSettingValue(key, value) {
+    if (key === 'data_mode' && !['external','integrated_plc','simulation'].includes(value)) throw new Error('数据来源无效');
     if (key === HISTORY_POLICY_KEY) return JSON.stringify(parsePolicy(typeof value === 'string' ? value : JSON.stringify(value)));
     if (key === 'voice_enabled') {
         if (![true, false, 'true', 'false'].includes(value)) throw new Error('工厂语音开关必须为布尔值');

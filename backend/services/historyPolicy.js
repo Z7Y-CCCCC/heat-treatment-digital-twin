@@ -29,20 +29,18 @@ async function readPolicy(db, factoryId) {
     const row = await db.get('SELECT value FROM factory_settings WHERE factory_id=? AND `key`=?', [factoryId, KEY]);
     return parsePolicy(row?.value);
 }
+const { factoryDevices, factoryPoints } = require('./factoryRead');
 async function readHistoryPoints(db, factoryId, deviceId = '') {
     if (!factoryId) return [];
-    const workshops = new Set((await db.all('SELECT id FROM workshops WHERE factory_id=?', [factoryId])).map(row => String(row.id)));
-    const rows = await db.all(`SELECT p.id,p.device_id,p.name,p.label,p.history_mode,p.history_days,d.name AS device_name,
-        d.line_id,d.instance_config,w.factory_id AS line_factory_id FROM data_points p JOIN devices d ON d.id=p.device_id
-        LEFT JOIN \`lines\` l ON l.id=d.line_id LEFT JOIN workshops w ON w.id=l.workshop_id
-        ${deviceId ? 'WHERE d.id=?' : ''} ORDER BY d.name,p.id`, deviceId ? [deviceId] : []);
-    return rows.filter(row => {
-        // Match collector ownership: an explicit line wins over workshop hints.
-        if (row.line_id) return String(row.line_factory_id) === String(factoryId);
-        let config = {};
-        try { config = typeof row.instance_config === 'object' ? row.instance_config : JSON.parse(row.instance_config || '{}'); } catch { return false; }
-        return workshops.has(String(config?.workshop_id || config?.workshopId || ''));
-    }).map(({line_id, instance_config, line_factory_id, ...point}) => point);
+    const devices = await factoryDevices(db, factoryId, { deviceId });
+    if (!devices.length) return [];
+    const deviceNames = new Map(devices.map(d => [String(d.id), d.name]));
+    const points = await factoryPoints(db, devices);
+    return points.map(p => ({
+        id: p.id, device_id: p.device_id, name: p.name, label: p.label,
+        history_mode: p.history_mode, history_days: p.history_days,
+        device_name: deviceNames.get(String(p.device_id)) || ''
+    })).sort((a, b) => String(a.device_name || '').localeCompare(String(b.device_name || '')) || Number(a.id) - Number(b.id));
 }
 function sampleRetention(policy, point = { mode: 'recent', days: 30 }, timestamp) {
     if (point.mode === 'off') return { record: false, retentionUntil: null };
@@ -51,12 +49,9 @@ function sampleRetention(policy, point = { mode: 'recent', days: 30 }, timestamp
     const duration = Math.max(recent, point.mode === 'finite' ? point.days * DAY_MS : 0);
     return { record: duration > 0, retentionUntil: duration ? timestamp + duration : null };
 }
-function selectSamples(records, policy, points) {
-    return records.flatMap(record => {
-        const point = points.get(String(record.pointId));
-        // A configuration cannot apply to a different device's context.
-        const retention = sampleRetention(policy, point?.deviceId === record.deviceId ? point : undefined, record.sampledAt);
-        return retention.record ? [{ ...record, retentionUntil: retention.retentionUntil }] : [];
-    });
+function pointRetention(policy, points, deviceId, pointId, timestamp) {
+    const point = points.get(String(pointId));
+    // A configuration cannot apply to a different device's context.
+    return sampleRetention(policy, point?.deviceId === deviceId ? point : undefined, timestamp);
 }
-module.exports = { KEY, DEFAULT_POLICY, normalizePolicy, parsePolicy, normalizePointPolicy, readPolicy, readHistoryPoints, sampleRetention, selectSamples, DAY_MS };
+module.exports = { KEY, DEFAULT_POLICY, normalizePolicy, parsePolicy, normalizePointPolicy, readPolicy, readHistoryPoints, sampleRetention, pointRetention, DAY_MS };

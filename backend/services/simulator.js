@@ -7,6 +7,8 @@
 
 const { getDb } = require('../db/database');
 const { readable, signature, pointPath, manualValue, automaticValue } = require('./simulationPoints');
+const { factoryDevices, factoryPoints } = require('./factoryRead');
+const { validityMs, pointConfigVersion } = require('./pointReadQuality');
 
 const GAS_VALVE_KEYS = [
     'valve_1',
@@ -29,6 +31,7 @@ class Simulator {
         this.onData = null;
         this.onStatusChange = null;
         this.devices = [];
+        this.devicesById = new Map();
         this.pointsByDevice = new Map();
         this.runVersion = 0;
         this.stopped = true;
@@ -38,7 +41,7 @@ class Simulator {
         this.tickCount = 0;
     }
 
-    async start(onData, onStatusChange, { preserveState = false } = {}) {
+    async start(onData, onStatusChange, { preserveState = false, globalSettings = null } = {}) {
         const runVersion = ++this.runVersion;
         if (this.pollTimer) clearInterval(this.pollTimer);
         this.pollTimer = null;
@@ -50,23 +53,13 @@ class Simulator {
         const db = await getDb();
         if (this.stopped || runVersion !== this.runVersion) return;
         const factoryId = String(this.options.factoryId || 'factory_default');
-        const workshops = await db.all('SELECT id FROM workshops WHERE factory_id = ?', [factoryId]);
-        const workshopIds = new Set(workshops.map(row => String(row.id)));
-        const lines = await db.all(`SELECT l.id FROM \`lines\` l JOIN workshops w ON w.id = l.workshop_id WHERE w.factory_id = ?`, [factoryId]);
-        const lineIds = new Set(lines.map(row => String(row.id)));
-        const devices = (await db.all('SELECT * FROM devices')).filter(device => {
-            if (lineIds.has(String(device.line_id || ''))) return true;
-            if (device.line_id) return false;
-            let config = {};
-            try { config = typeof device.instance_config === 'object' ? device.instance_config : JSON.parse(device.instance_config || '{}'); } catch { /* invalid legacy configuration */ }
-            return workshopIds.has(String(config.workshop_id || config.workshopId || ''));
-        });
+        const devices = await factoryDevices(db, factoryId);
         if (this.stopped || runVersion !== this.runVersion) return;
-        const settingsRows = await db.all('SELECT * FROM settings');
+        const settingsRows = globalSettings ? null : await db.all('SELECT * FROM settings');
         if (this.stopped || runVersion !== this.runVersion) return;
         this.devices = devices;
-        const ownedIds = new Set(devices.map(device => String(device.id)));
-        const points = (await db.all('SELECT * FROM data_points')).filter(point => ownedIds.has(String(point.device_id)) && readable(point));
+        this.devicesById = new Map(devices.map(device => [String(device.id), device]));
+        const points = (await factoryPoints(db, devices)).filter(point => readable(point));
         if (this.stopped || runVersion !== this.runVersion) return;
         this.pointsByDevice = new Map();
         for (const point of points) {
@@ -121,8 +114,8 @@ class Simulator {
         }
 
         // 读取轮询间隔
-        const settings = {};
-        settingsRows.forEach(r => { settings[r.key] = r.value; });
+        const settings = globalSettings ? { ...globalSettings } : {};
+        if (settingsRows) settingsRows.forEach(r => { settings[r.key] = r.value; });
         factorySettings.forEach(r => { settings[r.key] = r.value; });
         const configuredInterval = Number(settings.simulation_interval_ms);
         const interval = Number.isFinite(configuredInterval) && configuredInterval >= 100 && configuredInterval <= 60000
@@ -219,8 +212,10 @@ class Simulator {
             }
 
             deviceDataArray.push({
+                ...(this.options.factoryId ? { factoryId: String(this.options.factoryId) } : {}),
                 furnace_id: device.id,
                 sourceMode: 'simulation',
+                communicationOnline: true,
                 furnace_name: device.name,
                 timestamp: Date.now(),
                 analog: {
@@ -311,7 +306,6 @@ class Simulator {
                 }
             });
             const frame = deviceDataArray[deviceDataArray.length - 1];
-            frame.simulationPoints = Object.create(null);
             const builtinValues = new Map(Object.keys(frame.quality).flatMap(group => Object.entries(frame[group] || {}).map(([field, value]) => [`${group}.${field}`, value])));
             for (const point of this.pointsByDevice.get(String(device.id)) || []) {
                 let path;
@@ -323,15 +317,18 @@ class Simulator {
                 frame.quality[group] ||= Object.create(null);
                 frame[group][field] = value;
                 frame.quality[group][field] = value === null ? 'bad' : 'good';
-                frame.simulationPoints[String(point.id)] = { value, quality: value === null ? 'bad' : 'good', timestamp: frame.timestamp,
-                    manual: !!override, overriddenAt: override?.updatedAt || null };
                 const key = `${group}.${field}`;
+                const sampleMs = Math.max(Number(point.sample_interval_ms || 1000), this.pollIntervalMs || 0);
+                const ttlMs = validityMs(sampleMs);
                 frame.pointMeta[key] = { ...frame.pointMeta[key], id:String(point.id), timestamp:frame.timestamp,
+                    ttlMs, expiresAt:frame.timestamp + ttlMs,
+                    configuredTag:point.plc_tag, configVersion:pointConfigVersion(point),
                     point_kind:point.point_kind, alarm_record_role:point.alarm_record_role || '',
                     alarm_text:point.alarm_text || '', alarm_condition:point.alarm_condition || '!=0',
                     name:point.name, label:point.label || point.name, unit:point.unit || '', display_format:point.display_format || '',
                     category:group, field_name:field, plc_address:point.plc_tag || '', voice_config:point.voice_config || '',
-                    sample_interval_ms:point.sample_interval_ms || this.pollIntervalMs, sourceMode:'simulation', simulationManual:!!override };
+                    sample_interval_ms:sampleMs, sourceMode:'simulation', simulationManual:!!override,
+                    simulationOverriddenAt:override?.updatedAt || null };
             }
         });
 

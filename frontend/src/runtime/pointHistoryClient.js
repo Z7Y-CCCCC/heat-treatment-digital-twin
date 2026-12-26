@@ -16,6 +16,7 @@ export function createPointHistoryClient(fetcher) {
       const result=await response.json()
       if(version!==generation || disposed)return null
       if(result.factoryId!==scope.factoryId || result.deviceId!==scope.deviceId || String(result.pointId)!==String(scope.pointId) || !Array.isArray(result.rows) || result.rows.length>5000)throw Error('历史响应范围无效')
+      if (scope.sourceMode && result.sourceMode !== scope.sourceMode) throw Error('历史响应来源范围无效')
       const rows=result.rows.filter(row=>Number.isSafeInteger(row.timestamp) && row.timestamp>=now-windowSeconds*1000 && row.timestamp<=now)
         .map(row=>({...row,time:row.timestamp,value:row.quality==='good' && typeof row.value==='number' && Number.isFinite(row.value)?row.value:null}))
       return {rows:compactTrendRows(rows,limit),storage:result.storage}

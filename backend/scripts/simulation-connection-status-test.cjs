@@ -105,9 +105,10 @@ function stubRequire(filename, stubs) {
     });
     await check('actual Simulator start retains its per-factory interval and produces identifiable fresh rows without DB access', async () => {
         const Simulator = stubRequire('../services/simulator', { '../db/database': { getDb: async () => ({ all: async sql => {
-            if (sql.startsWith('SELECT id FROM workshops')) return [{ id: 'w' }];
+            if (sql.includes('FROM workshops')) return [{ id: 'w', workshop_id: 'w', line_id: 'l' }];
             if (sql.startsWith('SELECT l.id')) return [{ id: 'l' }];
-            if (sql === 'SELECT * FROM devices') return [{ id: 'a', name: 'A', line_id: 'l' }];
+            if (sql.includes('FROM devices')) return [{ id: 'a', name: 'A', line_id: 'l', owner_factory: 'factory_a' }];
+            if (sql.includes('FROM data_points')) return [];
             if (sql === 'SELECT * FROM settings') return [{ key: 'simulation_interval_ms', value: '60000' }];
             return [{ key: 'simulation_interval_ms', value: '10000' }];
         } }) } });

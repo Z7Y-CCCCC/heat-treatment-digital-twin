@@ -25,7 +25,7 @@ test('model management keeps only assets and ports, with no structure editor any
 })
 
 test('saving inspection or bindings preserves legacy render settings and history without generating acceptance state', () => {
-  const body = panel.slice(panel.indexOf('function buildCurrentModelMetadata('), panel.indexOf('async function persistModelMetadata('))
+  const body = panel.slice(panel.indexOf('function buildCurrentModelMetadata('), panel.indexOf('function normalizeModelBinding('))
   const build = new Function('parseModelMetadata', 'dedupeModelBindings', 'modelPartBindings', 'normalizeModelInspection', 'modelInspection', `${body}; return buildCurrentModelMetadata`)(
     m => structuredClone(m.metadata), rows => rows, { value: [{ id: 'new-binding' }] }, v => v, { enabled: true, parts: [] }
   )
@@ -124,7 +124,7 @@ test('an open asset operation prevents changing the underlying model-management 
 })
 
 test('model action column uses the animation list, including built-ins and excluding retired clips', () => {
-  const body = panel.slice(panel.indexOf('function getModelActionCount('), panel.indexOf('function formatModelNodeOption('))
+  const body = panel.slice(panel.indexOf('function getModelActionCount('), panel.indexOf('function formatModelBindingAction('))
   const normalizeCalls = [], dedupeCalls = []
   const count = new Function('parseModelMetadata', 'dedupeModelBindings', 'normalizeModelBinding', 'cadMotionActions', 'isRetiredMotionAction', 'motionEntries', 'formatModelBindingPartName', `${body};return getModelActionCount`)(
     m => typeof m?.metadata === 'string' ? JSON.parse(m.metadata) : m?.metadata || {},

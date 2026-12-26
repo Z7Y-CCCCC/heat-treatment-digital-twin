@@ -1,4 +1,5 @@
 'use strict';
+const { sampleQuality, observedFields } = require('./pointReadQuality');
 
 // Evaluate only real numeric/boolean readings. Missing/bad data is unknown,
 // never a recovery. The condition uses the converted point value, not raw PLC bytes.
@@ -37,14 +38,18 @@ function pointAlarmReadings(device, now = Date.now()) {
         const separator = path.indexOf('.'), group = path.slice(0, separator), field = path.slice(separator + 1);
         const timestamp = Number(point.timestamp);
         const quality = device.quality?.[group]?.[field];
-        const fresh = Number.isSafeInteger(timestamp) && timestamp > 0 && timestamp <= now
-            && now - timestamp <= Math.max(6000, Number(point.sample_interval_ms || 1000) * 3);
-        const alarm = fresh && quality === 'good' && device.status?.online !== false
+        const statusContext = device.communicationOnline !== undefined
+            ? { ...(device.status || {}), online: device.communicationOnline }
+            : device.status;
+        const fresh = Number.isSafeInteger(timestamp) && timestamp <= now
+            && sampleQuality(quality, timestamp, point.sample_interval_ms, statusContext, now) === 'good';
+        const alarm = fresh
             ? evaluateAlarm(device[group]?.[field], point.alarm_condition) : null;
         return { deviceId: String(device.furnace_id), deviceName: String(device.furnace_name || device.furnace_id).slice(0, 180),
             pointId: String(point.id), pointName: String(point.name || field).slice(0, 256),
             alarmText: String(point.alarm_text || point.label || point.name || field).slice(0, 4000),
-            condition: point.alarm_condition || '!=0', alarm, quality: 'good', occurredAt: timestamp };
+            observed: !device[observedFields] || Object.hasOwn(device[observedFields], path),
+            condition: point.alarm_condition || '!=0', alarm, quality: alarm === null ? 'unknown' : 'good', occurredAt: timestamp };
     });
 }
 

@@ -65,7 +65,6 @@ import {
   SYSTEM_WIDGET_LIBRARY,
   deepClone,
   normalizeDashboardDocument,
-  systemWidgetDefinition,
   widgetTypeLabel
 } from '../../../runtime/dashboardSchema.js'
 
@@ -140,8 +139,6 @@ const dataSetDefinitions = ref([])
 const httpFields = ref([])
 const httpFieldBusy = ref(false)
 const httpInspectedKey = ref('')
-const databaseTables = ref([])
-const databaseColumns = ref([])
 const databaseMetadataLoading = ref(false)
 const databasePreviewValues = reactive({})
 const databaseTablesByDataset = reactive({})
@@ -489,7 +486,6 @@ const safeCatalogPreviewDeviceId = computed(() => {
   // A failed/incomplete directory read alone is never evidence of deletion.
   return bindingCatalogReady.value && id && !devices.value.some(device => String(device.id) === id) ? '' : id
 })
-const selectedDataSource = computed(() => dataSources.value.find(item => item.id === selectedWidget.value?.data?.connectionId) || null)
 const groupOptions = computed(() => {
   const groups = new Map()
   documentModel.value.widgets.forEach(widget => {
@@ -2051,17 +2047,6 @@ function deleteSelected() {
   setStatus(`已从“${currentView.value.name}”移除 ${removable.size} 个组件，可在本视角恢复`, 'success')
 }
 
-function removeWidgetFromCurrentView(widget) {
-  if (!widget || !currentView.value) return
-  if (widget.locked) return setStatus('锁定组件不能从当前视角删除', 'warning')
-  const state = currentView.value.componentState || (currentView.value.componentState = { show: [], hide: [], hideNonTargetDevices: false })
-  state.show = (state.show || []).filter(id => id !== widget.id)
-  state.hide = [...new Set([...(state.hide || []), widget.id])]
-  selectedIds.value = selectedIds.value.filter(id => id !== widget.id)
-  commitHistory(`从当前视角移除${widgetTypeLabel(widget.type)}`)
-  setStatus(`已从“${currentView.value.name}”移除${widget.title || widgetTypeLabel(widget.type)}`, 'success')
-}
-
 function applyChartPalette() {
   const widget = selectedWidget.value
   if (!widget || !['trend', 'hud_chart_dock'].includes(widget.type)) return
@@ -2154,20 +2139,6 @@ function toggleLayerLock(widget) {
   commitHistory(widget.locked ? '锁定组件' : '解锁组件')
 }
 
-function changeDeviceScope() {
-  const widget = selectedWidget.value
-  if (!widget) return
-  widget.data.deviceScope = widget.data.deviceScope === 'fixed' ? 'fixed' : 'current'
-  if (widget.data.deviceScope === 'current') {
-    widget.data.deviceId = ''
-    widget.visibility.matchBoundDevice = false
-  } else {
-    widget.data.deviceId = String(widget.data.deviceId || editorDeviceId.value || previewContext.deviceId || '')
-    widget.visibility.matchBoundDevice = Boolean(widget.data.deviceId)
-  }
-  recordProperty('修改设备绑定范围')
-}
-
 function bindSelectedPoint(pointId) {
   const widget = selectedWidget.value
   if (!widget) return
@@ -2217,35 +2188,6 @@ function pointPlaybackChanged(change) {
     previewBindingDevice(String(widget.data.deviceId || ''))
   }
   recordProperty('修改设备数据播放')
-}
-
-async function loadDatabaseTables(connectionId = selectedWidget.value?.data?.connectionId) {
-  databaseTables.value = []
-  databaseColumns.value = []
-  if (!connectionId) return
-  databaseMetadataLoading.value = true
-  try {
-    const result = await adminApi.getDataSourceTables(connectionId)
-    databaseTables.value = result.tables || []
-  } catch (error) {
-    setStatus(`读取数据库表失败：${error.message || error}`, 'danger')
-  } finally {
-    databaseMetadataLoading.value = false
-  }
-}
-
-async function loadDatabaseColumns(connectionId = selectedWidget.value?.data?.connectionId, schema = selectedWidget.value?.data?.schema, table = selectedWidget.value?.data?.table) {
-  databaseColumns.value = []
-  if (!connectionId || !table) return
-  databaseMetadataLoading.value = true
-  try {
-    const result = await adminApi.getDataSourceColumns(connectionId, schema || '', table)
-    databaseColumns.value = result.columns || []
-  } catch (error) {
-    setStatus(`读取数据库字段失败：${error.message || error}`, 'danger')
-  } finally {
-    databaseMetadataLoading.value = false
-  }
 }
 
 function createDatabaseDataset(index = 0, widget = selectedWidget.value) {
@@ -2336,50 +2278,6 @@ function removeDatabaseDataset(index) {
   datasets.splice(index, 1)
   commitHistory('删除数据项')
   previewDatabaseBinding()
-}
-
-function bindDatabaseToDevice() {
-  if (!selectedWidget.value) return
-  selectedWidget.value.data.deviceScope = 'fixed'
-  selectedWidget.value.visibility.matchBoundDevice = Boolean(selectedWidget.value.data.deviceId)
-  recordProperty('设置设备详情适用范围')
-}
-
-function changeDatabaseScope() {
-  const widget = selectedWidget.value
-  if (!widget) return
-  widget.data.deviceScope = widget.data.deviceScope === 'fixed' ? 'fixed' : 'current'
-  if (widget.data.deviceScope === 'current') {
-    widget.data.deviceId = ''
-    widget.visibility.matchBoundDevice = false
-    ensureDatabaseDatasets(widget).forEach(dataset => {
-      if (!dataset.contextKey) dataset.contextKey = 'deviceId'
-    })
-  }
-  recordProperty('修改数据库设备范围')
-}
-
-async function changeDatabaseConnection() {
-  const widget = selectedWidget.value
-  if (!widget) return
-  Object.assign(widget.data, { schema: '', table: '', field: '', timeField: '', orderBy: '' })
-  delete databasePreviewValues[widget.id]
-  await loadDatabaseTables(widget.data.connectionId)
-  recordProperty('选择数据库连接')
-}
-
-async function changeDatabaseTable(value) {
-  const widget = selectedWidget.value
-  if (!widget) return
-  const [schema = '', table = ''] = String(value || '').split('\u0001')
-  Object.assign(widget.data, { schema, table, field: '', timeField: '', orderBy: '' })
-  delete databasePreviewValues[widget.id]
-  await loadDatabaseColumns(widget.data.connectionId, schema, table)
-  recordProperty('选择数据库表')
-}
-
-function databaseTableKey(data = selectedWidget.value?.data) {
-  return data?.table ? `${data.schema || ''}\u0001${data.table}` : ''
 }
 
 async function previewDatabaseBinding(widget = selectedWidget.value, silent = false) {

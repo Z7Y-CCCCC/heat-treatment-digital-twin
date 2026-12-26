@@ -62,12 +62,19 @@ test('a shrink excluding an existing fixed station or the cart rejects the entir
   }
 })
 test('each actual resize-pointer event synchronizes both lengths before pointer release',()=>{
-  const f=fixture(),state={type:'lane',itemId:'a',mode:'resize-right',startX:0,startLength:81}
+  const f=fixture(),state={lineId:f.line.id,type:'lane',itemId:'a',mode:'resize-right',startX:0,startLength:81}
   const deps={linePreviewDragState:state,selectedLineEditor:{value:f.line},findLineLayoutItem:()=>f.line.layout.lanes[0],getLineLayout:l=>l.layout,
     previewDeltaXToUnits:x=>x/10,roundLineLayoutValue:(n,step)=>Math.round(n/step)*step,applyLineLayoutDraft:f.apply,
     finishLinePreviewDrag(){throw Error('Valid resize must not stop')},alert(){throw Error('No warning expected')}}
   const move=new Function(...Object.keys(deps),extract('handleLinePreviewDrag')+';return handleLinePreviewDrag')(...Object.values(deps))
-  for(const x of [10,20,30]){move({clientX:x});assert.equal(f.line.layout.rails[0].length,f.line.layout.lanes[0].length)}
+  for(const x of [10,20,30]){
+    move({clientX:x})
+    assert.equal(f.line.layout.lanes[0].length,81+x/5)
+    assert.equal(f.line.layout.rails[0].length,f.line.layout.lanes[0].length)
+    const accepted=f.line.layout
+    move({clientX:x+.1})
+    assert.equal(f.line.layout,accepted,'same snapped length must not rebuild the accepted layout')
+  }
 })
 test('partial typing never interrupts the user; valid input synchronizes immediately and an invalid committed shrink reports once',()=>{
   const f=fixture(),warnings=[],deps={canAdminPage:()=>true,lineDeviceLayoutBusy:{value:false},findLineLayoutItem:()=>f.line.layout.lanes[0],
@@ -96,9 +103,9 @@ test('independent rail length edits and resize handles are disabled in the one-r
   assert.match(toolbar,/自动跟随设备线/);assert.match(toolbar,/:disabled="!canEdit \|\| busy \|\| popup === 'rail' && isLineRailLengthAutomatic\(layout\)"/)
 })
 test('pointer release is cleanup only and cannot retry a rejected resize or create a dirty draft on a click',()=>{
-  let cleanup=0
-  const deps={linePreviewDragState:{},document:{body:{classList:{remove(){cleanup++}}}},window:{removeEventListener(){cleanup++}},handleLinePreviewDrag(){},
+  const cleanup=[]
+  const deps={linePreviewDragState:{},document:{body:{classList:{remove(name){cleanup.push(name)}}}},window:{removeEventListener(name){cleanup.push(name)}},handleLinePreviewDrag(){},
     touchLineLayout(){throw Error('No draft reapplication on release')},selectedLineEditor:{value:{}}}
   const finish=new Function(...Object.keys(deps),extract('finishLinePreviewDrag')+';return finishLinePreviewDrag')(...Object.values(deps))
-  finish();assert.equal(cleanup,2)
+  finish();assert.deepEqual(cleanup,['line-preview-dragging','pointermove','pointerup','pointercancel'])
 })

@@ -54,3 +54,13 @@ test('recently used models remain shared and only least recently used entries ar
     assert.equal(await loadGltf('/frequently-used.glb'), root)
     assert.equal(requests.length, before)
 })
+
+test('a burst larger than the completed cache never evicts an in-flight model', async () => {
+    const before = requests.length
+    const pending = Array.from({ length: 64 }, (_, i) => loadGltf('/burst-' + i))
+    const again = loadGltf('/burst-0')
+    for (const request of requests.slice(before)) request.resolve(model())
+    const [first] = await Promise.all(pending)
+    assert.equal(requests.length - before, 64)
+    assert.equal(await again, first)
+})

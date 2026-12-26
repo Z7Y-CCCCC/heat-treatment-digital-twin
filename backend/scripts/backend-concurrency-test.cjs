@@ -223,7 +223,7 @@ async function main() {
                 all: async sql => {
                     if (sql.includes('FROM factories')) return [{ id: 'factory_default' }, { id: 'factory_north' }];
                     if (sql.includes('FROM settings')) return [{ key: 'data_mode', value: 'simulation' }];
-                    if (sql.includes('FROM factory_settings') || sql.includes('FROM workshops') || sql.includes('FROM data_points')) return [];
+                    if (sql.includes('FROM factory_settings') || sql.includes('FROM workshops') || sql.includes('FROM devices') || sql.includes('FROM data_points')) return [];
                     throw new Error(`Unexpected all query: ${sql}`);
                 }
             }) },
@@ -273,6 +273,9 @@ async function main() {
         const samples = [];
         engine._recordMetrics = async devices => { samples.push(devices); };
         engine._recordAlarmEvents = async () => {};
+        engine._publishRealtimeData([{ furnace_id: 'inactive' }]);
+        assert.equal(samples.length, 0, 'inactive engines cannot publish');
+        engine.currentMode = 'integrated_plc';
         engine._publishRealtimeData([{ furnace_id: 'A', analog: { actual_temp: 100 } }]);
         engine._publishRealtimeData([{ furnace_id: 'B', analog: { actual_temp: 200 } }]);
         assert.equal(engine.collectorStatus.devices, 2);

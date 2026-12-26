@@ -102,6 +102,32 @@ test('parallel component builds overlap, retain per-stage logs and forward envir
   assert.deepEqual(plan.find(task => task.name === 'prepare:resources').dependsOn, ['build:admin-host']);
 });
 
+test('new candidate directories do not invalidate collector builds or redirect resource staging', async t => {
+  const root = fixture(t);
+  const { fingerprintBuildEnvironment } = require('./native-build-cache.cjs');
+  const fingerprints = [];
+  for (const candidate of ['one', 'two']) {
+    const env = Object.freeze({ Desktop_Resources_Dir: candidate, DefineConstants: 'KEEP' });
+    const seen = {};
+    const report = await runCapturedBuildTasks(buildTasks(root), {
+      directory: path.join(root, candidate), env,
+      spawnProcess(command, args, options) {
+        const file = path.basename(args[0]);
+        seen[file] = options.env;
+        return spawn(command, ['-e', 'process.exit(0)'], options);
+      }
+    });
+    assert.ok(report.success);
+    assert.equal(seen['prepare-all-resources.cjs'].Desktop_Resources_Dir, candidate);
+    fingerprints.push(['service', 'center'].map(kind => {
+      const actual = seen[`build-collector-${kind}.cjs`];
+      assert.deepEqual(actual, { DefineConstants: 'KEEP' });
+      return fingerprintBuildEnvironment(actual);
+    }));
+  }
+  assert.deepEqual(fingerprints[0], fingerprints[1]);
+});
+
 test('failed parallel build stops queued tasks, waits for running tasks and records failures', async t => {
   const root = fixture(t), completed = path.join(root, 'completed');
   const tasks = [

@@ -61,6 +61,7 @@ namespace HeatTreatment.DigitalTwin.Runtime
             public Bounds WorldBounds;
             public string LineName;
             public JObject Frame;
+            public long FrameReceivedAtMs;
             public float LastHistoryAt;
             public readonly Dictionary<string, List<float>> History = new Dictionary<string, List<float>>();
             public DeviceInspectionRuntime Inspection;
@@ -543,6 +544,7 @@ namespace HeatTreatment.DigitalTwin.Runtime
         {
             if (string.IsNullOrWhiteSpace(deviceId) || !_devices.TryGetValue(deviceId, out var device)) return;
             device.Frame = frame;
+            device.FrameReceivedAtMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             var now = Time.realtimeSinceStartup;
             if (now - device.LastHistoryAt < 0.7f) return;
             device.LastHistoryAt = now;
@@ -558,6 +560,17 @@ namespace HeatTreatment.DigitalTwin.Runtime
                 }
                 values.Add(value);
                 if (values.Count > HistoryLimit) values.RemoveRange(0, values.Count - HistoryLimit);
+            }
+        }
+
+        public void ClearRealtimeFrames()
+        {
+            foreach (var entry in _devices.Values)
+            {
+                entry.Frame = null;
+                entry.FrameReceivedAtMs = 0;
+                entry.LastHistoryAt = 0f;
+                entry.History.Clear();
             }
         }
 
@@ -875,6 +888,8 @@ namespace HeatTreatment.DigitalTwin.Runtime
             if (device?.Frame == null || point == null) return null;
             var category = string.IsNullOrWhiteSpace(point.Category) ? "analog" : point.Category;
             var key = PointKey(point);
+            if (device.Frame["sourceMode"]?.ToString() == "integrated_plc" || device.Frame["pointMeta"]?[category + "." + key]?["id"] != null)
+                return PointQuality(device, point) == "good" ? device.Frame[category]?[key] : null;
             return device.Frame[category]?[key]
                 ?? device.Frame[category]?[point.Name]
                 ?? device.Frame.SelectToken($"{category}.{key}");
@@ -885,9 +900,13 @@ namespace HeatTreatment.DigitalTwin.Runtime
             if (device?.Frame == null || point == null) return "bad";
             var category = string.IsNullOrWhiteSpace(point.Category) ? "analog" : point.Category;
             var key = PointKey(point);
-            return device.Frame["quality"]?[category]?[key]?.ToString()
-                ?? device.Frame["quality"]?[category]?[point.Name]?.ToString()
-                ?? "bad";
+            return CollectorPointDisplay.Quality(
+                device.Frame,
+                point,
+                category,
+                key,
+                DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                device.FrameReceivedAtMs > 0 ? device.FrameReceivedAtMs : (long?)null);
         }
 
         private static bool TryPointNumber(DeviceView device, DataPointDto point, out float value)
@@ -944,6 +963,11 @@ namespace HeatTreatment.DigitalTwin.Runtime
         private static bool IsOnline(DeviceView device)
         {
             if (device?.Frame == null) return false;
+            var communication = CollectorPointDisplay.Online(
+                device.Frame,
+                DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                device.FrameReceivedAtMs > 0 ? device.FrameReceivedAtMs : (long?)null);
+            if (communication.HasValue) return communication.Value;
             var values = LeafValues(device.Frame["quality"])
                 .Select(value => value.ToString())
                 .Where(value => !string.IsNullOrWhiteSpace(value))
@@ -955,27 +979,20 @@ namespace HeatTreatment.DigitalTwin.Runtime
         private static bool IsRunning(DeviceView device)
         {
             if (device?.Frame == null) return false;
-            foreach (var categoryName in new[] { "status", "motors", "mechanisms" })
-            {
-                if (!(device.Frame[categoryName] is JObject category)) continue;
-                foreach (var property in category.Properties())
-                {
-                    var name = property.Name.ToLowerInvariant();
-                    if ((name.Contains("run") || name.Contains("fan") || name.Contains("stir") || name.Contains("运行"))
-                        && TokenBool(property.Value)) return true;
-                }
-            }
-            return false;
+            return CollectorPointDisplay.IsRunning(
+                device.Frame,
+                DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                device.FrameReceivedAtMs > 0 ? device.FrameReceivedAtMs : (long?)null);
         }
 
         private static bool HasAlarm(DeviceView device)
         {
-            foreach (var point in device?.Device?.DataPoints ?? new List<DataPointDto>())
-            {
-                if (!string.Equals(point.PointKind, "alarm", StringComparison.OrdinalIgnoreCase)) continue;
-                if (PointBool(device, point)) return true;
-            }
-            return TokenBool(device?.Frame?["status"]?["alarm"]);
+            if (device?.Frame == null) return false;
+            return CollectorPointDisplay.HasActiveAlarm(
+                device.Frame,
+                device.Device?.DataPoints,
+                DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                device.FrameReceivedAtMs > 0 ? device.FrameReceivedAtMs : (long?)null);
         }
 
         private static string DeviceState(DeviceView device)

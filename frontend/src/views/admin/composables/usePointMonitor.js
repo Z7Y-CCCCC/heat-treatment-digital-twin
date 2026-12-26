@@ -153,13 +153,17 @@ export function usePointMonitor({ devices, workshops = ref([]), lines = ref([]),
         const ids = new Set(scopedMonitorDevices.value.map(device => String(device.id)))
         const statuses = (realtimePointDeviceStatuses.value || []).filter(status => ids.has(String(status.deviceId ?? status.device_id ?? status.id)))
         const total = ids.size
-        const online = statuses.filter(status => status.quality === 'good' || status.status === 'connected').length
-        const bad = statuses.filter(status => status.quality === 'bad' || ['error', 'unconfigured', 'unsupported', 'disabled'].includes(status.status)).length
+        const connected = status => status.online ?? (status.quality === 'good' || ['connected', 'degraded'].includes(status.status))
+        const online = statuses.filter(connected).length
+        const bad = statuses.filter(status => !connected(status) && !status.monitorUnavailable &&
+            (status.quality === 'bad' || ['error', 'unconfigured', 'unsupported', 'disabled'].includes(status.status))).length
+        const unknown = statuses.filter(status => status.monitorUnavailable).length
         const scope = pointMonitorFilters.lineId !== 'all' ? pointMonitorLines.value.find(line => line.id === pointMonitorFilters.lineId)?.name
             : pointMonitorFilters.workshopId !== 'all' ? pointMonitorWorkshops.value.find(workshop => workshop.id === pointMonitorFilters.workshopId)?.name : '全部设备'
         return {
             status: online === total && total > 0 ? 'connected' : bad > 0 ? 'error' : 'idle',
-            message: `${scope || '当前范围'}：${online}/${total} 在线`,
+            message: realtimePointError.value ? '监视失败，连接状态未知'
+                : `${scope || '当前范围'}：${online}/${total} 在线` + (unknown ? `，${unknown} 台状态未知` : ''),
             endpoint: scope || '当前范围',
             lastError: bad > 0 ? `${bad} 台设备离线或未配置` : ''
         }
@@ -180,12 +184,22 @@ export function usePointMonitor({ devices, workshops = ref([]), lines = ref([]),
             const key = pointRuntimeKey(row)
             const current = existing.get(key)
             if (current) {
-                Object.assign(current, row, { __runtimeKey: key })
+                Object.assign(current, { qualityReason: '' }, row, { __runtimeKey: key })
                 return current
             }
             return { ...row, __runtimeKey: key }
         })
         realtimePointRows.value = merged
+    }
+
+    function monitorFailed(message) {
+        realtimePointError.value = message || '读取实时点位失败'
+        realtimePointDeviceStatuses.value = []
+        realtimePointDeviceStatus.value = { status: 'unknown' }
+        realtimePointSnapshotAt.value = null
+        for (const row of realtimePointRows.value) {
+            Object.assign(row, { value: null, quality: 'unknown', qualityReason: '监视请求失败，无法确认当前值' })
+        }
     }
 
     async function loadRealtimePointValues(options = {}) {
@@ -209,8 +223,8 @@ export function usePointMonitor({ devices, workshops = ref([]), lines = ref([]),
             const requestedDevice = selectedDeviceForMonitor.value
             const result = await adminApi.getRealtimePointValues(requestedDevice)
             if (requestSeq !== realtimePointRequestSeq || String(requestedDevice) !== String(selectedDeviceForMonitor.value)) return
-            if (result?.error) {
-                if (!silent || !realtimePointRows.value.length) realtimePointError.value = result.error
+            if (result?.error || !Array.isArray(result?.points)) {
+                monitorFailed(result?.error)
                 return
             }
             mergeRealtimePointRows(result.points || [])
@@ -220,7 +234,7 @@ export function usePointMonitor({ devices, workshops = ref([]), lines = ref([]),
             realtimePointError.value = ''
         } catch (e) {
             if (requestSeq !== realtimePointRequestSeq) return
-            if (!silent || !realtimePointRows.value.length) realtimePointError.value = e.message || '读取实时点位失败'
+            monitorFailed(e.message)
         } finally {
             if (requestSeq === realtimePointRequestSeq) {
                 realtimePointInFlight = false

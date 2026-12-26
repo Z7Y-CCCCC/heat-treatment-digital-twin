@@ -3,6 +3,7 @@ const { alarmEventDetails } = require('./pointAlarm');
 // A bounded, read-only view of existing sources. This is neither a collector
 // nor a second historical store, and never promotes catalog sample values.
 const center = require('./dataCenter');
+const { liveQuality } = require('./pointReadQuality');
 const { listDataSets, normalizeDataSet, readDefinition } = require('./dataSets');
 const { mergeBuiltinModels } = require('./builtinModels');
 const { effectiveInspection } = require('./deviceInspection');
@@ -78,20 +79,11 @@ async function runtimeFrame(device, fields, factoryId) {
     let timer;
     try {
         const timeout = new Promise(resolve => { timer = setTimeout(() => resolve(null), 1800); });
-        const frame = await Promise.race([Promise.resolve().then(() => global.dataEngine.getPointRuntimeValues(device.id, fields, factoryId)), timeout]);
+        const frame = await Promise.race([Promise.resolve().then(() => global.dataEngine.getPointRuntimeValues(device.id, fields, factoryId, { compact: true })), timeout]);
         if (frame?.deviceStatus?.deviceId && String(frame.deviceStatus.deviceId) !== device.id) return null;
         return frame;
     } catch { return null; }
     finally { clearTimeout(timer); }
-}
-function liveQuality(live, point, frame) {
-    let quality = ['good','bad','stale','unknown','disabled','empty'].includes(live?.quality) ? live.quality : 'unknown';
-    const updatedAt = timestamp(live?.lastReadAt);
-    if (frame?.deviceStatus?.online === false || frame?.deviceStatus?.quality === 'bad') quality = 'bad';
-    else if (frame?.deviceStatus?.quality === 'stale') quality = 'stale';
-    if (quality === 'good' && updatedAt && Date.now() - Date.parse(updatedAt) > Math.max(6000, Number(point.sample_interval_ms || 1000) * 3)) quality = 'stale';
-    if (quality === 'good' && (!updatedAt || Date.parse(updatedAt) > Date.now() + 5000)) quality = 'unknown';
-    return { quality, updatedAt };
 }
 function paginate(records, query) {
     const total = records.length, page = Math.min(query.page, Math.max(1, Math.ceil(total / query.pageSize)));
@@ -126,7 +118,7 @@ async function browseTable(factoryId, tableId, input = {}, options = {}) {
     if (query.part_id && table.objectScope !== 'part') throw fail('这张数据表不使用部件筛选');
     if(table.id==='internal_events') {
         const dialect=getDbStatus().type;
-        const where=['factory_id = ?'],params=[factoryId];
+        const where=['factory_id = ?',require('./dataMode').eventScopeSql(factoryId)],params=[factoryId];
         if(query.device_id){where.push('source_id = ?');params.push(query.device_id)}
         if(query.mode==='history'){
             // Use a conservative SQL window for both second-only SQLite values
@@ -137,7 +129,10 @@ async function browseTable(factoryId, tableId, input = {}, options = {}) {
         const events=await state.db.all(`SELECT id,source_id,title,message,value,level,occurred_at FROM event_logs WHERE ${where.join(' AND ')} ORDER BY occurred_at DESC,id DESC LIMIT 5000`,params);
         const byDevice=new Map(devices.map(device=>[String(device.id),device]));
         const records=events.map(event=>({id:`event_${event.id}`,objectId:String(event.source_id || factoryId),deviceId:String(event.source_id || ''),sourceId:String(event.source_id || ''),objectName:byDevice.get(String(event.source_id))?.name || String(event.source_id || '') || '工厂事件',objectPath:byDevice.get(String(event.source_id)) ? objectPath(byDevice.get(String(event.source_id))) : ['当前工厂',event.source_id].filter(Boolean).join(' / '),fieldId:'internal_event_records',fieldName:'报警／事件内容',value:String(event.message || event.title || '').slice(0,2000),title:String(event.title || '').slice(0,2000),unit:'',quality:'good',updatedAt:eventTime(event.occurred_at,dialect),level:event.level,...alarmEventDetails(event)})).filter(record=>(query.mode!=='history' || record.updatedAt && record.updatedAt>=query.start && record.updatedAt<=query.end) && textMatch(record,query.q,true));
-        return {...result,...paginate(records,query),capabilities:{...result.capabilities,history:true},notice:'读取当前工厂已保存的真实报警／事件记录，最多查询最近 5000 条；没有记录时显示为空，不使用示例事件。'};
+        return {...result,...paginate(records,query),capabilities:{...result.capabilities,history:true},notice:
+            global.dataEngine?.getFactoryStatuses?.()?.[factoryId]?.mode === 'simulation'
+                ? '模拟演示：仅显示已标记的模拟报警，非现场记录。'
+                : '最多查询最近 5000 条报警／事件，排除已标记的模拟报警。旧记录可能没有来源标记。'};
     }
     if (table.sourceType === 'dataset') {
         // Catalog visibility is deliberately broader than permission to read

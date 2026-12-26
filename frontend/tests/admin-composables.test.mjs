@@ -292,6 +292,27 @@ test('point saves coalesce and preserve edits made while the save is pending', a
     assert.equal(points.pointsSaving.value, false)
 })
 
+test('silent monitor failures invalidate values without diagnosing PLC disconnection and clear after recovery', async t => {
+    const monitor = scoped(t, () => usePointMonitor({ devices: ref([{ id: 'A' }]), storedAdminUiState: {} }))
+    const fresh = {points:[{id:1,device_id:'A',quality:'good',value:0,lastReadAt:123}],
+        deviceStatuses:[{deviceId:'A',status:'degraded',online:true,quality:'bad'}]}
+    let response = fresh
+    t.mock.method(adminApi,'getRealtimePointValues',async()=>response)
+    await monitor.loadRealtimePointValues()
+    const row=monitor.realtimePointRows.value[0]
+    assert.match(monitor.pointMonitorStatusSummary.value.message,/1\/1 在线/)
+    response = {error:'test failure'}
+    await monitor.loadRealtimePointValues({silent:true})
+    assert.equal(row.quality,'unknown')
+    assert.equal(row.value,null)
+    assert.equal(row.lastReadAt,123)
+    assert.match(row.qualityReason,/监视请求失败/)
+    response = fresh
+    await monitor.loadRealtimePointValues({silent:true})
+    assert.equal(row.value,0)
+    assert.equal(row.qualityReason,'')
+})
+
 test('stopping a point monitor invalidates an outstanding response', async t => {
     const monitor = scoped(t, () => usePointMonitor({ devices: ref([{ id: 'A' }]), storedAdminUiState: {} }))
     const response = deferred()

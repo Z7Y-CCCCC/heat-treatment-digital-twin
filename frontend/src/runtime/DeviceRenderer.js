@@ -49,6 +49,7 @@ export async function createConfiguredDeviceModel(definition, models = [], optio
     const deviceModel = await createDeviceModel(deviceCfg, models, options);
     if (options.renderProfile === 'layout-editor') applyLayoutEditorAppearance(deviceModel);
     applyConfiguredDeviceTransform(deviceModel, definition);
+    deviceModel.retainRenderResources?.();
     applyDeviceConnectionVisual(deviceModel, 'bad');
     return deviceModel;
 }

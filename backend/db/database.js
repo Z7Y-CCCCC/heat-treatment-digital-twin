@@ -83,6 +83,7 @@ let initPromise;
 let closePromise;
 let sqliteOperationQueue = Promise.resolve();
 const sqliteTransactionContext = new AsyncLocalStorage();
+const telemetryWorker = require('node:worker_threads').workerData?.role === 'collector-telemetry-writer';
 let lastInitError = null;
 let lastRuntimeDatabaseError = null;
 let databaseReady = false;
@@ -186,7 +187,11 @@ function configureSqlite(db) {
     db.pragma('journal_mode = WAL');
     db.pragma('synchronous = FULL');
     db.pragma('foreign_keys = ON');
-    db.pragma('wal_autocheckpoint = 1000');
+    // High-volume collectors touch many different index pages in one commit.
+    // Keep FULL sync on every commit; avoid copying the same hot pages back
+    // to the database after every single transaction (~32 MiB at 4 KiB).
+    db.pragma(telemetryWorker ? 'wal_autocheckpoint = 8192' : 'wal_autocheckpoint = 1000');
+    if (telemetryWorker) db.pragma('cache_size = -32768');
     sqliteQuickCheck(db);
     return db;
 }
@@ -800,7 +805,8 @@ function sqlServerConnectionConfig(config, database = config.database) {
 async function initDb() {
     databaseReady = false;
     activeConfig = loadDatabaseConfig();
-    const collectorConnection = process.env.COLLECTOR_DATABASE_CONNECT_ONLY === 'true' && typeof process.send === 'function';
+    const collectorConnection = (process.env.COLLECTOR_DATABASE_CONNECT_ONLY === 'true' && typeof process.send === 'function')
+        || telemetryWorker;
     // The API owns schema, seed and recovery. Collector restarts only reconnect
     // to an already commissioned database and must never recreate/restore it.
     if (!collectorConnection) await createDatabaseIfNeeded(activeConfig);
@@ -1581,7 +1587,13 @@ async function executeRun(sql, params = []) {
         return { lastInsertRowid: null, insertId: null, changes: rowsAffected, affectedRows: rowsAffected };
     }
     return withSqliteConnection(connection => {
-        const result = connection.prepare(normalized.text).run(normalized.params);
+        // A replay transaction repeats the same 128-row INSERT. Cache only
+        // its last statement, never across transactions or DB switches.
+        const context = telemetryWorker && sqliteTransactionContext.getStore();
+        const statement = context?.lastInsert?.source === normalized.text
+            ? context.lastInsert : connection.prepare(normalized.text);
+        if (context && normalized.text.startsWith('INSERT INTO point_samples ')) context.lastInsert = statement;
+        const result = statement.run(normalized.params);
         return { lastInsertRowid: result.lastInsertRowid, insertId: result.lastInsertRowid, changes: result.changes, affectedRows: result.changes };
     });
 }

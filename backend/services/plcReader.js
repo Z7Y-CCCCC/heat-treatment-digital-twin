@@ -9,6 +9,8 @@
  */
 
 const nodes7 = require('nodes7');
+const { sampleQuality, readSnapshotPoints, validityMs, pointConfigVersion, observedFields } = require('./pointReadQuality');
+const { factoryDevices, factoryPoints } = require('./factoryRead');
 const { protectS7Reads } = require('./s7ReadSafety');
 const { getDb } = require('../db/database');
 const { evaluateMathExpression } = require('../utils/mathExpression');
@@ -32,14 +34,17 @@ const DEFAULT_OFFLINE_AFTER_MS = 15000;
 const CONNECTION_PROBE_INTERVAL_MS = 10000;
 
 class PlcReader {
-    constructor(options = {}) {
+    constructor(options = {}, snapshotStore = null) {
         this.options = options;
         this.onData = null;
         this.onStatusChange = null;
         this.tasks = new Map();
         this.deviceStatus = new Map();
         this.deviceTaskIds = new Map();
-        this.latestSnapshots = new Map();
+        // Managed readers only prepare a patch; DataEngine commits it after
+        // checking the session and scope. Standalone protocol probes own theirs.
+        this.latestSnapshots = snapshotStore || new Map();
+        this.ownsSnapshots = !snapshotStore;
         this.currentStatus = { status: 'idle', message: '采集器未启动', devices: [], timestamp: Date.now() };
         this.lastStatusSignature = '';
         this.lastStatusBroadcastAt = 0;
@@ -131,53 +136,19 @@ class PlcReader {
     }
 
     getPointRuntimeValues(deviceId, points = []) {
-        const snapshot = this.latestSnapshots.get(deviceId);
-        const deviceStatus = this.deviceStatus.get(deviceId) || null;
-        const fallbackQuality = deviceStatus?.quality || 'bad';
-
-        return {
-            deviceStatus,
-            snapshotTimestamp: snapshot?.timestamp || null,
-            points: points.map(point => {
-                const category = this._resolveCategory(point);
-                const fieldName = point.value_role || point.name;
-                const value = snapshot?.[category]?.[fieldName] ?? null;
-                const quality = snapshot?.quality?.[category]?.[fieldName] || fallbackQuality;
-                return {
-                    ...point,
-                    category_resolved: category,
-                    field_name: fieldName,
-                    plc_address: this._normalizePointAddress(point) || point.plc_tag || '',
-                    sample_interval_ms: this._resolveSampleInterval(point),
-                    value,
-                    quality,
-                    sourceMode:'integrated_plc',
-                    lastReadAt: snapshot?.pointMeta?.[`${category}.${fieldName}`]?.timestamp || null
-                };
-            })
-        };
+        return readSnapshotPoints(this.latestSnapshots.get(deviceId), deviceId, points, {
+            mode:'integrated_plc', deviceStatus:this.deviceStatus.get(deviceId) || null,
+            stopped:this.stopped, plc:this
+        });
     }
 
     async _loadDataPoints(runVersion = this.runVersion) {
         const db = await getDb();
         if (this.stopped || runVersion !== this.runVersion) return;
         const factoryId = String(this.options.factoryId || 'factory_default');
-        const workshops = await db.all('SELECT id FROM workshops WHERE factory_id = ?', [factoryId]);
-        const workshopIds = new Set(workshops.map(row => String(row.id)));
-        const lines = await db.all(`SELECT l.id FROM \`lines\` l JOIN workshops w ON w.id = l.workshop_id WHERE w.factory_id = ?`, [factoryId]);
-        const lineIds = new Set(lines.map(row => String(row.id)));
-        const devices = (await db.all('SELECT * FROM devices ORDER BY line_id, sort_order ASC')).filter(device => {
-            if (lineIds.has(String(device.line_id || ''))) return true;
-            if (device.line_id) return false;
-            let config = {};
-            try { config = typeof device.instance_config === 'object' ? device.instance_config : JSON.parse(device.instance_config || '{}'); } catch { /* invalid legacy configuration */ }
-            return workshopIds.has(String(config.workshop_id || config.workshopId || ''));
-        });
+        const devices = await factoryDevices(db, factoryId);
         if (this.stopped || runVersion !== this.runVersion) return;
-        const deviceIds = devices.map(device => String(device.id));
-        const allPoints = deviceIds.length
-            ? await db.all(`SELECT * FROM data_points WHERE device_id IN (${deviceIds.map(() => '?').join(',')}) ORDER BY device_id, id ASC`, deviceIds)
-            : [];
+        const allPoints = await factoryPoints(db, devices);
         if (this.stopped || runVersion !== this.runVersion) return;
         const pointsByDevice = new Map();
         allPoints.forEach(point => {
@@ -525,6 +496,7 @@ class PlcReader {
             task.qualityByDevice ??= new Map();
             task.qualityByDevice.set(deviceId, { normal: qualities.filter(q => q === 'good').length, abnormal: qualities.filter(q => q !== 'good').length });
             const merged = this._mergeDevicePatch(deviceId, patch);
+            merged.communicationOnline = true;
             deviceDataArray.push(merged);
         });
         this._refreshDeviceStatuses(); this._notifyAggregateStatus(false);
@@ -577,19 +549,25 @@ class PlcReader {
             const fieldName = point.value_role || point.name;
             const quality = this._resolveQuality(value, point);
 
+            const interval = this._resolveSampleInterval(point);
+            const ttlMs = validityMs(interval);
             data[category][fieldName] = value;
             data.quality[category][fieldName] = quality;
             data.pointMeta[`${category}.${fieldName}`] = {
                 sourceMode:'integrated_plc',
                 id: point.id || '',
                 timestamp: data.timestamp,
+                ttlMs,
+                expiresAt: data.timestamp + ttlMs,
+                configuredTag: point.plc_tag,
+                configVersion: pointConfigVersion(point),
                 name: point.name || fieldName,
                 label: point.label,
                 category,
                 field_name: fieldName,
                 unit: point.unit || '',
                 display_format: point.display_format || '',
-                sample_interval_ms: this._resolveSampleInterval(point),
+                sample_interval_ms: interval,
                 point_kind: point.point_kind,
                 alarm_record_role: point.alarm_record_role || '',
                 alarm_text: point.alarm_text || '',
@@ -618,6 +596,9 @@ class PlcReader {
                     sourceMode:'integrated_plc',
                     id: point.id || '',
                     timestamp: previous.pointMeta?.[`${category}.${fieldName}`]?.timestamp || 0,
+                    ttlMs: validityMs(this._resolveSampleInterval(point)),
+                    configuredTag: point.plc_tag,
+                    configVersion: pointConfigVersion(point),
                     name: point.name || fieldName,
                     label: point.label,
                     category,
@@ -633,7 +614,12 @@ class PlcReader {
                     voice_config: point.voice_config || ''
                 };
             });
-            deviceDataArray.push(this._mergeDevicePatch(deviceId, patch));
+            const merged = this._mergeDevicePatch(deviceId, patch);
+            merged.communicationOnline = Array.from(this.deviceTaskIds.get(deviceId) || []).some(id => {
+                const other = this.tasks.get(id);
+                return other && other !== task && other.status === 'connected' && other.hasFreshRead !== false && !this._isTaskOffline(other);
+            });
+            deviceDataArray.push(merged);
         });
         if (deviceDataArray.length > 0) this.onData(deviceDataArray);
     }
@@ -641,7 +627,9 @@ class PlcReader {
     _mergeDevicePatch(deviceId, patch) {
         const previous = this.latestSnapshots.get(deviceId) || this._createEmptyDeviceData(deviceId, patch.furnace_name);
         const merged = this._createEmptyDeviceData(deviceId, patch.furnace_name || previous.furnace_name);
-        merged.timestamp = patch.timestamp;
+        merged.sourceMode = 'integrated_plc';
+        merged.timestamp = this.latestSnapshots.has(deviceId)
+            ? Math.max(previous.timestamp, patch.timestamp) : patch.timestamp;
 
         DATA_GROUPS.forEach(groupName => {
             merged[groupName] = {
@@ -659,12 +647,36 @@ class PlcReader {
             ...(patch.pointMeta || {})
         };
 
-        this.latestSnapshots.set(deviceId, merged);
+        // The worker publishes the same point quality to Web, Unity and alarms.
+        // Only this task's patch may supply new history / alarm observations.
+        let scanned = patch.pointMeta;
+        for (const [key, meta] of Object.entries(merged.pointMeta)) {
+            const group = meta.category, field = meta.field_name;
+            if (Object.hasOwn(patch.pointMeta, key)) {
+                const old = previous.pointMeta?.[key];
+                // A failed read can invalidate even at the previous sample time.
+                // A replayed good value cannot replace or renew that sample.
+                if (!old || old.id !== meta.id || old.configVersion !== meta.configVersion
+                    || merged.quality[group]?.[field] !== 'good' || !(meta.timestamp <= old.timestamp)) continue;
+                if (scanned === patch.pointMeta) scanned = { ...scanned };
+                delete scanned[key];
+                merged.pointMeta[key] = old;
+                merged[group][field] = previous[group][field];
+                merged.quality[group][field] = previous.quality[group][field];
+            }
+            if (merged.quality[group]?.[field] !== 'good') continue;
+            const retained = merged.pointMeta[key];
+            merged.quality[group][field] = sampleQuality('good', retained.timestamp,
+                retained.sample_interval_ms, null, merged.timestamp);
+        }
+        Object.defineProperty(merged, observedFields, { value: scanned });
+        if (this.ownsSnapshots) this.latestSnapshots.set(deviceId, merged);
         return merged;
     }
 
     _createEmptyDeviceData(deviceId, deviceName) {
         return {
+            ...(this.options.factoryId ? { factoryId: String(this.options.factoryId) } : {}),
             furnace_id: deviceId,
             furnace_name: deviceName,
             timestamp: Date.now(),
@@ -723,6 +735,7 @@ class PlcReader {
 
             let next = {
                 status: 'idle',
+                online: status.noReadablePoints ? connected.some(task => !offline.includes(task)) : connectedFresh.length > 0,
                 quality: 'stale',
                 message: '等待采集',
                 lastConnectedAt,
@@ -748,7 +761,7 @@ class PlcReader {
 
             if (connectedFresh.length === tasks.length) {
                 next = { ...next, status: 'connected', quality: 'good', message: '数据采集正常' };
-                if (!lastReadAt) next = { ...next, status:'connecting',quality:'stale',message:'等待首次采样' };
+                if (!lastReadAt) next = { ...next, status:'connecting',online:false,quality:'stale',message:'等待首次采样' };
                 // Communication is still usable when some points are good.
                 // Per-point qualities carry faults; don't make clients blanket
                 // invalidate every healthy field on the same device.
@@ -780,7 +793,7 @@ class PlcReader {
         const devices = Array.from(this.deviceStatus.values())
             .sort((a, b) => String(a.deviceId).localeCompare(String(b.deviceId)));
         const active = devices.filter(device => device.status !== 'disabled');
-        const connectedCount = active.filter(device => device.status === 'connected').length;
+        const connectedCount = active.filter(device => (device.online === true && !device.noReadablePoints) || device.status === 'connected').length;
         const offlineCount = active.filter(device => ['offline', 'error'].includes(device.status)).length;
 
         let status = 'unconfigured';
@@ -792,9 +805,12 @@ class PlcReader {
         } else if (active.length === 0) {
             status = 'unconfigured';
             message = '未启用任何 PLC 设备';
-        } else if (connectedCount === active.length) {
+        } else if (active.every(device => device.status === 'connected')) {
             status = 'connected';
             message = `PLC 数据正常：${connectedCount}/${active.length} 台设备在线`;
+        } else if (active.every(device => ['connected', 'degraded'].includes(device.status))) {
+            status = 'connected';
+            message = `PLC 通信在线：${connectedCount}/${active.length} 台，部分点位异常`;
         } else if (connectedCount > 0) {
             status = 'retrying';
             message = `PLC 部分异常：${connectedCount}/${active.length} 台设备在线`;
@@ -911,13 +927,28 @@ class PlcReader {
         return task.outageStartedAt || task.lastFailureAt || task.firstConnectAttemptAt || task.lastConnectAttemptAt || null;
     }
 
+    _taskOfflineAfterMs(task) {
+        if (!task) return this.offlineAfterMs;
+        // A connected task with at least one fresh read (or periodic connection
+        // probe) must not flip offline simply while waiting for its next
+        // scheduled long-interval poll (e.g., 30s-60s).
+        if (task.status === 'connected' && (task.hasFreshRead !== false || task.connectionOnly)) {
+            const interval = Number(task.interval || 0);
+            const readTimeout = this._clampInteger(task.endpoint?.timeout, 1000, 30000, 5000);
+            if (Number.isFinite(interval) && interval > 0) {
+                return Math.max(this.offlineAfterMs, interval + readTimeout + 2000);
+            }
+        }
+        return this.offlineAfterMs;
+    }
+
     _isTaskOffline(task, now = Date.now()) {
         if (!task) return false;
         if (task.status === 'error') return true;
 
         const outageStart = this._getTaskOutageStart(task);
         if (!outageStart) return false;
-        return now - Number(outageStart) >= this.offlineAfterMs;
+        return now - Number(outageStart) >= this._taskOfflineAfterMs(task);
     }
 
     _normalizePlcConfig(device) {
@@ -955,54 +986,6 @@ class PlcReader {
         } catch (error) {
             return null;
         }
-    }
-
-    _normalizeS7Address(address, dataType) {
-        const compact = String(address || '').replace(/\s+/g, '').toUpperCase();
-        if (!compact) return null;
-        if (compact.includes(',')) return compact;
-
-        const dbMatch = compact.match(/^DB(\d+)\.DB([A-Z]+)(\d+)(?:\.(\d+))?$/);
-        if (dbMatch) {
-            const [, db, token, byteOffset, bitOffset] = dbMatch;
-            return this._composeDbAddress(
-                Number(db),
-                Number(byteOffset),
-                bitOffset === undefined ? 0 : Number(bitOffset),
-                this._typeFromDbToken(token, dataType)
-            );
-        }
-
-        return compact;
-    }
-
-    _composeDbAddress(dbNumber, byteOffset, bitOffset, dataType) {
-        if (!Number.isInteger(dbNumber) || dbNumber < 0 || !Number.isInteger(byteOffset) || byteOffset < 0) return null;
-        const type = this._canonicalDataType(dataType);
-        if (type === 'STRING' || type === 'CHAR') return null;
-        if (type === 'BOOL') {
-            const bit = this._clampInteger(bitOffset, 0, 7, 0);
-            return `DB${dbNumber},X${byteOffset}.${bit}`;
-        }
-        return `DB${dbNumber},${type}${byteOffset}`;
-    }
-
-    _typeFromDbToken(token, dataType) {
-        const normalized = String(token || '').toUpperCase();
-        const pointType = this._canonicalDataType(dataType);
-        if (normalized === 'X') return 'BOOL';
-        if (normalized === 'B' || normalized === 'BYTE') return 'BYTE';
-        if (normalized === 'W' || normalized === 'WORD') return pointType === 'INT' ? 'INT' : 'WORD';
-        if (normalized === 'I' || normalized === 'INT') return 'INT';
-        if (normalized === 'DI' || normalized === 'DINT') return 'DINT';
-        if (normalized === 'DW' || normalized === 'DWORD') return pointType === 'REAL' ? 'REAL' : 'DWORD';
-        if (normalized === 'D') return ['REAL', 'DINT', 'DWORD'].includes(pointType) ? pointType : 'DWORD';
-        if (normalized === 'R' || normalized === 'REAL') return 'REAL';
-        if (normalized === 'LR' || normalized === 'LREAL') return 'LREAL';
-        if (normalized === 'S' || normalized === 'STRING') return 'STRING';
-        if (normalized === 'C' || normalized === 'CHAR') return 'CHAR';
-        if (['DT', 'DTZ', 'DTL', 'DTLZ'].includes(normalized)) return normalized;
-        return pointType;
     }
 
     _canonicalDataType(dataType) {
@@ -1066,9 +1049,9 @@ class PlcReader {
 
         try {
             const result = Number(evaluateMathExpression(expression, value));
-            return Number.isFinite(result) ? parseFloat(result.toFixed(3)) : value;
+            return Number.isFinite(result) ? parseFloat(result.toFixed(3)) : null;
         } catch (e) {
-            return value;
+            return null;
         }
     }
 

@@ -7,10 +7,6 @@ export function getByPath(source, path) {
   return String(path).split('.').reduce((current, key) => current?.[key], source)
 }
 
-function firstDefined(...values) {
-  return values.find(value => value !== undefined && value !== null && value !== '')
-}
-
 function firstByPath(source, path, fallbackPaths = []) {
   const paths = [path, ...(Array.isArray(fallbackPaths) ? fallbackPaths : [])].filter(Boolean)
   for (const item of paths) {

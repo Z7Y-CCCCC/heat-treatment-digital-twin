@@ -1,5 +1,5 @@
 <script setup>
-import { ref,watch,onMounted,onUnmounted } from 'vue'
+import { ref,watch,onMounted,onBeforeUnmount,onActivated,onDeactivated } from 'vue'
 import * as T from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { CadMotionScene } from '../../../three/CadMotionScene.js'
@@ -73,7 +73,18 @@ async function load(){
 watch(()=>JSON.stringify(props.bindings),setupBindings)
 watch(()=>props.staleMs,value=>{if(player)player.staleMs=value})
 watch(()=>[props.frame,props.frameTime,props.test,props.testValue],receive)
-onMounted(load);onUnmounted(()=>{disposed=true;previewResizeObserver?.disconnect();if(viewport.value)delete viewport.value.__motionDiagnostics;scene?.dispose()})
+onMounted(load)
+onActivated(() => scene?.setActive(true))
+onDeactivated(() => scene?.setActive(false))
+onBeforeUnmount(() => {
+ disposed = true
+ previewResizeObserver?.disconnect()
+ if (viewport.value) delete viewport.value.__motionDiagnostics
+ const canvas = scene?.renderer.domElement
+ canvas?.removeEventListener('pointerdown', rememberPointer)
+ canvas?.removeEventListener('pointerup', pickNode)
+ scene?.dispose()
+})
 </script>
 <template><div class="motion-link-stage"><div ref="viewport" class="viewport"></div><div v-if="!ready" class="state" role="status">{{error||'正在准备动作模型…'}}</div><div v-if="ready && endpointState" class="endpoint-state" :class="{good:endpointState.usable,waiting:endpointState.waiting}" role="status"><strong>{{endpointState.reason}}</strong><small>端点确认 · 未采集过程位置</small></div><div v-if="ready" class="fit"><label><input v-model="cutaway" type="checkbox" @change="setCutaway">内部透视</label><button type="button" @click="scene.resetCamera()">完整视图</button></div></div></template>
 <style scoped>.motion-link-stage{position:relative;flex:1;min-height:380px}.viewport{position:absolute;inset:0}.state{position:absolute;inset:0;display:grid;place-content:center;color:#8491a5;background:#f3f6f9;font-size:calc(12px * var(--admin-font-scale, 1))}.endpoint-state{position:absolute;top:12px;left:12px;display:grid;gap:5px;padding:9px 12px;border:1px solid #e3d6cb;border-radius:8px;background:#fffffff0;color:#a2785e;box-shadow:0 2px 10px #4055740a;pointer-events:none}.endpoint-state.good{border-color:#cce1d7;color:#4d8b74}.endpoint-state.waiting{border-color:#e6dfcf;color:#9b8655}.endpoint-state strong{font-size:12px;font-weight:500}.endpoint-state small{font-size:10px;color:#8d9caf}.fit{position:absolute;top:10px;right:10px;display:flex;align-items:center;gap:10px;padding:5px;border:1px solid #d5dfea;border-radius:9px;background:#fffffff0;color:#527399;font-size:calc(11px * var(--admin-font-scale, 1));box-shadow:0 2px 9px #4055740c}.fit label{display:flex;align-items:center;gap:5px;padding-left:5px;cursor:pointer}.fit input{accent-color:#3478df}.fit button{border:0;border-radius:6px;padding:7px 10px;background:#f0f5fc;color:#426995;cursor:pointer;font:inherit}.fit button:hover{background:#e5eefb}</style>

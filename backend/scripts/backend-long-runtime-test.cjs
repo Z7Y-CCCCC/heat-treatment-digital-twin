@@ -125,6 +125,10 @@ async function main() {
                 },
                 all: async (sql, values) => {
                     if (sql.includes('FROM factory_settings')) { factoryLookups.push(values[0]); return []; }
+                    if (sql.includes('FROM devices d LEFT JOIN')) {
+                        assert.equal(values[0], 'new_factory', 'history policies must use the current factory');
+                        return [];
+                    }
                     if (sql.includes('FROM settings')) return [{ key: 'data_mode', value: 'simulation' }];
                     if (sql.includes('FROM factories') || sql.includes('FROM workshops') || sql.includes('FROM data_points')) return [];
                     throw new Error(`Unexpected all query: ${sql}`);

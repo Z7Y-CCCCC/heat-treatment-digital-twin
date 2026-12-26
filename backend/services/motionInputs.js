@@ -167,7 +167,7 @@ class MotionInputResolver {
                 if (previous && previous !== loaded.revision) entry.datasets.clear();
                 this.scheduleDatasets(entry);
                 if (this.active?.() !== false && hasCatalogBindings(loaded.config)) this.publish?.([
-                    { furnace_id:entry.id, timestamp:readAt, motionInputOnly:true, motionInputs:this.inputs(entry, entry.lastFrame) }
+                    this.motionFrame(entry, readAt)
                 ]);
             } catch {
                 if (generation === this.generation && token === entry.loadToken) { entry.loaded = null; entry.datasets.clear(); }
@@ -215,17 +215,26 @@ class MotionInputResolver {
                 }
                 if (!this.closed && generation === this.generation && entry.loaded?.revision === revision && entry.datasetBusy.get(row.dataItemId) === token) {
                     entry.datasets.set(row.dataItemId, record);
-                    if (this.active?.() !== false) this.publish?.([{ furnace_id:entry.id, timestamp:this.now(), motionInputOnly:true,
-                        motionInputs:this.inputs(entry, entry.lastFrame) }]);
+                    if (this.active?.() !== false) this.publish?.([this.motionFrame(entry, this.now())]);
                 }
                 if (entry.datasetBusy.get(row.dataItemId) === token) entry.datasetBusy.delete(row.dataItemId);
             });
             if (!accepted) entry.datasetBusy.delete(row.dataItemId);
         }
     }
+    motionFrame(entry, timestamp) {
+        const factoryId = entry.loaded.factoryId;
+        const cached = entry.lastFrame;
+        const frame = cached?.factoryId && cached.factoryId !== factoryId ? null : cached;
+        // Independent dataset updates are not PLC scans. Carry the owner even
+        // if there is no telemetry, but never manufacture a PLC sequence.
+        return { factoryId, furnace_id: entry.id, timestamp, motionInputOnly: true,
+            ...(frame?.sourceMode ? { sourceMode: frame.sourceMode, sessionId: frame.sessionId } : {}),
+            motionInputs: this.inputs(entry, frame) };
+    }
     inputs(entry, frame) {
         const result = {}, loaded = entry.loaded;
-        if (!loaded) return result;
+        if (!loaded || (frame?.factoryId && loaded.factoryId !== frame.factoryId)) return result;
         for (const row of loaded.config.bindings || []) {
             if (row.trigger?.mode === 'endpoints') {
                 result[row.actionId] = endpointFeedbackSample(row,loaded,frame,entry.datasets,this.now(),entry.readAt);
@@ -282,7 +291,7 @@ class MotionInputResolver {
     invalidate(type, payload) {
         this.generation++;
         this.semanticResolver.invalidate(type, payload);
-        for (const entry of this.entries.values()) { entry.loaded = null; entry.datasets.clear(); entry.datasetBusy.clear(); entry.loadToken++; entry.loading = false; entry.nextReload = 0; }
+        for (const entry of this.entries.values()) { entry.loaded = null; entry.lastFrame = null; entry.datasets.clear(); entry.datasetBusy.clear(); entry.loadToken++; entry.loading = false; entry.nextReload = 0; }
         this.queue.clear();
     }
     dispose() { this.closed = true; clearInterval(this.timer); this.semanticResolver.dispose(); this.invalidate(); this.entries.clear(); }

@@ -4,6 +4,19 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { createTreeManifest, verifyFileManifest } = require('./runtime-cache.cjs');
+test('mixed-size files hash exactly their own bytes across buffer boundaries', t => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cache-read-boundary-'));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const expected = [2097153, 1, 0, 1048576, 1048575, 17].map((size, i) => {
+        const name = String(i), data = Buffer.alloc(size, i + 1);
+        fs.writeFileSync(path.join(root, name), data);
+        return { name, sha256: require('node:crypto').createHash('sha256').update(data).digest('hex') };
+    });
+    assert.deepEqual(createTreeManifest(root), expected);
+    assert.equal(verifyFileManifest(root, expected), true);
+    fs.writeFileSync(path.join(root, '1'), 'x');
+    assert.equal(verifyFileManifest(root, expected), false);
+});
 test('in-output success marker is excluded from the output proof and cannot invalidate itself', t => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'cache-marker-'));
     t.after(() => fs.rmSync(directory, { recursive: true, force: true }));

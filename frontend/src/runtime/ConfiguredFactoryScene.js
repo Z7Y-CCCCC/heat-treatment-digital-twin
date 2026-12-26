@@ -3,15 +3,8 @@ import { applyHallPresentation } from './factoryHallPresentation.js'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { clone } from 'three/examples/jsm/utils/SkeletonUtils.js'
 
-export function disposeSceneObject(root) {
-  const geometries=new Set(),materials=new Set(),textures=new Set()
-  for(const item of (Array.isArray(root)?root:[root])) item?.traverse(node=>{
-    if(node.geometry) geometries.add(node.geometry)
-    for(const material of (Array.isArray(node.material)?node.material:[node.material]).filter(Boolean)) materials.add(material)
-  })
-  for(const material of materials) for(const value of Object.values(material)) if(value?.isTexture) textures.add(value)
-  textures.forEach(item=>item.dispose()); materials.forEach(item=>item.dispose()); geometries.forEach(item=>item.dispose())
-}
+import { disposeSceneObject } from './sceneResources.js'
+export { disposeSceneObject }
 
 function transform(root,value) {
   root.position.set(value.position.x,value.position.y,value.position.z)
@@ -87,7 +80,14 @@ export async function buildConfiguredFactoryScene(plan,{load=loadConfiguredGltf,
     })
     // Disposing the attached clones below also frees the shared template
     // geometries/materials; no global cache survives a configuration revision.
-    const dispose=()=>disposeSceneObject([root,...templateRoots])
+    let released = false
+    const dispose = () => {
+      if (released) return
+      released = true
+      disposeSceneObject([root, ...templateRoots])
+      templateRoots.clear()
+      templates.clear()
+    }
     if(isCancelled()){dispose();return null}
     return {root,devices,anchors,bounds,errors,hasHall:plan.workshops.some(ws=>!!ws.hall),dispose}
   } catch(error) {disposeSceneObject([root,...templateRoots]);throw error}

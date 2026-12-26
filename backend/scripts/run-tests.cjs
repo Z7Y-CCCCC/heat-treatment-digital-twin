@@ -7,6 +7,7 @@ const { BACKEND_DIR, createRunDirectory } = require('./integration-test-utils.cj
 const { createSuiteTestEnvironment } = require('./test-suite-environment.cjs');
 
 const scripts = [
+    'production-read-path.test.cjs',
     'startup-services.test.cjs', 'simulation-points-test.cjs', 'display-connection-health-test.cjs', 'admin-connection-status-test.cjs', 'point-history-test.cjs', 'point-history-ack-test.cjs', 'history-policy-test.cjs',
     'independent-arrival.test.cjs', 'simple-station-motion-test.cjs', 'loading-port-signals-test.cjs', 'rotating-cart-config-test.cjs', 'schema-ddl-budget-test.cjs', 'bidirectional-transfer-test.cjs',
     'endurance-continuity.test.cjs', 'endurance-memory.test.cjs', 'endurance-mysql-memory.test.cjs', 'endurance-mysql-cleanup.test.cjs', 'endurance-report-io.test.cjs',

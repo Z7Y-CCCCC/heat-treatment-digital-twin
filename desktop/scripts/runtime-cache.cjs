@@ -2,10 +2,13 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 
+// Reads and hash updates are synchronous. Reuse one scratch buffer across
+// thousands of files; never include the unused tail of a short final read.
+let scratch;
 function sha256(filename) {
+    const buffer = scratch ??= Buffer.allocUnsafe(1024 * 1024);
     const hash = crypto.createHash('sha256');
     const descriptor = fs.openSync(filename, 'r');
-    const buffer = Buffer.allocUnsafe(1024 * 1024);
     try {
         let length;
         while ((length = fs.readSync(descriptor, buffer, 0, buffer.length, null))) hash.update(buffer.subarray(0, length));

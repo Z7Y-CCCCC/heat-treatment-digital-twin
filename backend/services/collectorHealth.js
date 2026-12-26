@@ -27,11 +27,26 @@ function collectorHealth(engine = {}, factories = {}, { now = Date.now(), databa
         const active = devices.length - counts.disabled;
         let state = mode === 'external' ? 'external' : status.status === 'stopped' ? 'paused' : mode === 'simulation' ? 'simulation'
             : !active ? 'idle' : counts.abnormal ? 'degraded' : counts.pending ? 'starting' : 'healthy';
-        if (['error','offline','unresponsive'].includes(status.status) || source.eventStorageStatus?.status === 'error') state = 'degraded';
+        if (['error','offline','unresponsive'].includes(status.status) || source.eventStorageStatus?.status === 'error' || source.historyStorageStatus?.status === 'error') state = 'degraded';
         if (mode === 'simulation' && (age(status.lastFrameAt) === null || age(status.lastFrameAt) > 15000)) state = 'starting';
         if (source.plcStatus?.status === 'no_devices' || mode === 'simulation' && source.configuredDevices === 0) state = 'idle';
+        const historyStorage = source.historyStorageStatus ? {
+            status: source.historyStorageStatus.status || 'idle',
+            pendingSamples: Number(source.historyStorageStatus.pendingSamples) || 0,
+            lastError: source.historyStorageStatus.lastError || null,
+            gap: source.historyStorageStatus.gap ? { ...source.historyStorageStatus.gap } : null
+        } : null;
+        const eventStorage = source.eventStorageStatus ? {
+            status: source.eventStorageStatus.status || 'idle',
+            pendingEvents: Number(source.eventStorageStatus.pendingEvents) || 0,
+            heldBatches: Number(source.eventStorageStatus.heldBatches) || 0,
+            volatileBatches: Number(source.eventStorageStatus.volatileBatches) || 0,
+            unpersistedBatches: Number(source.eventStorageStatus.unpersistedBatches) || 0,
+            lastError: source.eventStorageStatus.lastError || null
+        } : null;
         return { factoryId, mode, state, counts, devices, lastSampleAt: status.lastFrameAt || null,
-            lastSampleAgeMs: age(status.lastFrameAt), configLoadedAt: source.configLoadedAt || null };
+            lastSampleAgeMs: age(status.lastFrameAt), configLoadedAt: source.configLoadedAt || null,
+            historyStorage, eventStorage };
     });
     const counts = summaries.reduce((sum, f) => { for (const k of Object.keys(sum)) sum[k] += f.counts[k]; return sum; }, { normal: 0, abnormal: 0, pending: 0, disabled: 0 });
     let state = 'healthy', label = '采集正常', reason = '';
@@ -45,7 +60,9 @@ function collectorHealth(engine = {}, factories = {}, { now = Date.now(), databa
         label = { starting: '采集进程恢复中', stopped: '采集已停止', offline: '采集进程未连接' }[state];
         reason = heartbeatAgeMs > (proc.heartbeatTimeoutMs || 15000) ? '心跳超时' : '';
     } else if (summaries.some(f => f.state === 'degraded') || engine.eventStorageStatus?.status === 'error' || engine.historyStorageStatus?.status==='error' || sources.some(([,source])=>source.historyStorageStatus?.status==='error')) {
-        state = 'degraded'; label = counts.normal ? '部分采集异常' : '采集异常'; reason = counts.abnormal ? `${counts.abnormal} 台设备异常${counts.normal ? '，其余设备继续采集' : ''}` : '采集任务或历史存储异常';
+        const storageError = summaries.map(f => f.eventStorage?.lastError || f.historyStorage?.lastError).find(Boolean)
+            || engine.eventStorageStatus?.lastError || engine.historyStorageStatus?.lastError || '';
+        state = 'degraded'; label = counts.normal ? '部分采集异常' : '采集异常'; reason = counts.abnormal ? `${counts.abnormal} 台设备异常${counts.normal ? '，其余设备继续采集' : ''}` : (storageError || '采集任务或历史存储异常');
     } else if (Number(proc.eventLoopLagMs) > 250) { state = 'degraded'; label = '采集调度延迟'; }
     else if (summaries.every(f => f.state === 'paused')) { state = 'paused'; label = '工厂采集已暂停'; }
     else if (summaries.every(f => ['paused', 'idle', 'external'].includes(f.state)) && summaries.some(f => f.state === 'external')) { state = 'external'; label = '外部接口模式'; }

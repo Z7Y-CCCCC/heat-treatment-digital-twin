@@ -14,7 +14,7 @@
 const { WebSocketServer } = require('ws');
 const { normalizeSceneProjection } = require('../utils/sceneProjection');
 const { getAdminAuth } = require('./adminAuth');
-const { WsOutboundQueue, defaults: queueDefaults } = require('../utils/wsOutboundQueue');
+const { WsOutboundQueue, prepareBroadcast, defaults: queueDefaults } = require('../utils/wsOutboundQueue');
 const { normalizeInspectionHover } = require('../utils/inspectionHover');
 const { normalizeDeviceHover } = require('../utils/deviceHover');
 const { normalizeSceneLoading, normalizeStartupLoading } = require('../../shared/sceneLoading.cjs');
@@ -273,11 +273,11 @@ class WsServer {
         this.send(client, {type:'scene_projection_subscription',payload:{enabled}});
     }
 
-    send(client, message, serialized) {
+    send(client, message, serialized, broadcast) {
         if (client.readyState !== 1) return false;
         let queue = this.outbound.get(client);
         if (!queue) { queue = new WsOutboundQueue(client, this.queueOptions); this.outbound.set(client, queue); }
-        return queue.enqueue(message, serialized);
+        return queue.enqueue(message, serialized, broadcast);
     }
 
     updateProjectionSubscriptions() {
@@ -325,10 +325,10 @@ class WsServer {
             }
         };
 
-        const serialized = JSON.stringify(message);
+        const broadcast = prepareBroadcast(message);
         this.clients.forEach(client => {
             if (client.readyState === 1) { // WebSocket.OPEN
-                this.send(client, message, serialized);
+                this.send(client, message, broadcast.entry.text, broadcast);
             }
         });
     }

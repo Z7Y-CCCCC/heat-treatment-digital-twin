@@ -191,6 +191,7 @@ export class SceneManager {
         this.lineDeviceRanges = []; // 每条产线在 furnaces 数组中的起止索引
         this.disposed = false;
         this.animationFrameId = null;
+        this.renderPaused = false;
         this.boundOnWindowResize = this.onWindowResize.bind(this);
         this.boundAnimate = this.animate.bind(this);
         this.boundOnCanvasPointerDown = this.handleCanvasPointerDown.bind(this);
@@ -1319,8 +1320,22 @@ export class SceneManager {
             && !(context?.isContextLost?.() === true);
     }
 
+    // Keep the scene and camera alive while its editor is covered by Unity or the plan.
+    setRenderPaused(paused) {
+        if (this.disposed || this.renderPaused === paused) return;
+        this.renderPaused = paused;
+        if (paused) {
+            if (this.animationFrameId !== null) cancelAnimationFrame(this.animationFrameId);
+            this.animationFrameId = null;
+        } else {
+            this.lastFrameTime = performance.now();
+            this.lastRenderTime = 0;
+            this.animationFrameId = requestAnimationFrame(this.boundAnimate);
+        }
+    }
+
     animate(now = performance.now()) {
-        if (this.disposed) return;
+        if (this.disposed || this.renderPaused) return;
         this.animationFrameId = requestAnimationFrame(this.boundAnimate);
 
         const elapsedSinceRender = this.lastRenderTime ? now - this.lastRenderTime : this.targetFrameMs;
@@ -1394,13 +1409,14 @@ export class SceneManager {
      * 销毁渲染器和所有资源，防止路由切换时 WebGL 上下文泄漏
      */
     dispose() {
+        if (this.disposed) return;
         this.disposed = true;
         this.stopCameraTransition();
         if (this.connectionBadgeRestoreTimer) {
             clearTimeout(this.connectionBadgeRestoreTimer);
             this.connectionBadgeRestoreTimer = null;
         }
-        if (this.animationFrameId) {
+        if (this.animationFrameId !== null) {
             cancelAnimationFrame(this.animationFrameId);
             this.animationFrameId = null;
         }

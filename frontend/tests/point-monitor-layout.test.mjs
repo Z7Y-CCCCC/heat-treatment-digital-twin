@@ -1,10 +1,40 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
+import { effectScope, nextTick, ref, watch } from 'vue'
 import { compileStyle, compileTemplate, parse } from 'vue/compiler-sfc'
 import { formatPointDateTime } from '../src/views/admin/utils/points.js'
 
 const panel = await readFile(new URL('../src/views/AdminPanel.vue', import.meta.url), 'utf8')
+test('simultaneous monitor navigation, filter and refresh changes start just one poll', async () => {
+  const setup = panel.slice(panel.indexOf('watch(isPointMappingWorkspace,'), panel.indexOf('const adminUiPreferences ='))
+  const calls = []
+  let active = true
+  const inputs = {
+    watch, isPointMappingWorkspace: ref(false), isPointMonitorWorkspace: ref(false),
+    selectedDeviceForMonitor: ref('all'), pointMonitorAutoRefresh: ref(true),
+    canPollAdmin: () => active, startPointMonitor: () => calls.push('start'), stopPointMonitor: () => calls.push('stop')
+  }
+  const scope = effectScope()
+  try {
+    scope.run(() => new Function(...Object.keys(inputs), setup)(...Object.values(inputs)))
+    inputs.isPointMonitorWorkspace.value = true
+    inputs.selectedDeviceForMonitor.value = 'motor'
+    inputs.pointMonitorAutoRefresh.value = false
+    await nextTick()
+    assert.deepEqual(calls, ['start'])
+    inputs.isPointMonitorWorkspace.value = false
+    await nextTick()
+    assert.deepEqual(calls, ['start', 'stop'])
+    active = false
+    inputs.isPointMonitorWorkspace.value = true
+    await nextTick()
+    assert.equal(calls.filter(call => call === 'start').length, 1)
+  } finally {
+    scope.stop()
+  }
+})
+
 test('a restored monitor tab starts reading on initial mount after the device catalog loads', () => {
   const initialize = panel.slice(panel.indexOf('async function initializeAdminPanel()'), panel.indexOf('onMounted(() => initializeAdminPanel()'))
   const catalog = initialize.indexOf('[loadDevices()]')

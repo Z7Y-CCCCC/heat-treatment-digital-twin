@@ -3,13 +3,24 @@ const PlcReader = require('./runtimeEngine').collectorAvailable() ? require('./p
 const Simulator = require('./simulator');
 const { getAlarmOutbox } = require('./alarmOutbox');
 const { assertNoPendingSiteRecovery } = require('./siteRecoveryIntent');
-const { pointAlarmReadings, alarmEventValue } = require('./pointAlarm');
+const { deliverTelemetry } = require('./telemetryDelivery');
+const { pointAlarmReadings } = require('./pointAlarm');
 const { observedSamples } = require('./pointHistory');
-const { DEFAULT_POLICY, readPolicy, readHistoryPoints, normalizePointPolicy, selectSamples, DAY_MS } = require('./historyPolicy');
+const { disconnectedFrame, sampleQuality, readSnapshotPoints, observedFields } = require('./pointReadQuality');
+const { resolveDataMode } = require('./dataMode');
+const { DEFAULT_POLICY, readPolicy, readHistoryPoints, normalizePointPolicy, DAY_MS } = require('./historyPolicy');
+
+// Ordered within this collector, including two starts in the same millisecond.
+let lastSessionId = 0;
+function nextSessionId() {
+    lastSessionId = Math.max(Date.now(), lastSessionId + 1);
+    return lastSessionId;
+}
 
 class DataEngine {
     constructor(wsServer, options = {}) {
         this.wsServer = wsServer;
+        this.writer = options.writer;
         this.fixedFactoryId = String(options.factoryId || '');
         this.isSecondary = options.isSecondary === true;
         this.displayOnly = options.displayOnly === true;
@@ -41,14 +52,19 @@ class DataEngine {
         this.historyWritePending=null;this.historyRetryTimer=null;this.historyStopped=false;
         this.historyStorageStatus={status:'idle',pendingSamples:0,lastError:null};
         this.historyJournalError=null;
+        this.historyGap = null;
         this.historyPolicy = { ...DEFAULT_POLICY };
         this.pointHistoryPolicies = new Map();
         this.runVersion = 0;
+        this.sessionId = nextSessionId();
+        this.sequence = 0;
     }
 
-    async start({ ownFactoryOnly = false } = {}) {
+    async start({ ownFactoryOnly = false, globalSettings = null, factoryRow = null } = {}) {
         assertNoPendingSiteRecovery();
         const runVersion = ++this.runVersion;
+        this.sessionId = nextSessionId();
+        this.sequence = 0;
         this.alarmStorageStopped = false;
         this.historyStopped=false;
         clearTimeout(this.historyRetryTimer);this.historyRetryTimer=null;
@@ -67,22 +83,31 @@ class DataEngine {
         const activeFactory = this.fixedFactoryId ? null : await db.get('SELECT value FROM settings WHERE `key` = ?', ['active_factory_id']);
         if (runVersion !== this.runVersion) return;
         const factoryId = this.fixedFactoryId || String(activeFactory?.value || 'factory_default');
+        if (this.activeFactoryId !== factoryId) {
+            this.historyGap = null;
+            this.historyJournalError = null;
+        }
         this.activeFactoryId = factoryId;
         this._flushPointSamples().catch(()=>{});
-        const factory = await db.get('SELECT collection_enabled FROM factories WHERE id = ?', [factoryId]);
+        const factory = factoryRow || await db.get('SELECT collection_enabled FROM factories WHERE id = ?', [factoryId]);
         if (runVersion !== this.runVersion) return;
+        let sharedSettings = globalSettings;
         if (Number(factory?.collection_enabled ?? 1) === 0) {
             if (this.displayOnly) this.currentMode = 'external';
-            this.alarmStorageStopped = true;
+            // Disabling new reads must not strand already committed alarms.
+            this._drainAlarmEvents().catch(() => {});
             this.plcStatus = { status: 'stopped', message: '工厂采集已停用', timestamp: Date.now() };
             this.collectorStatus = { status: 'stopped', message: '工厂采集已停用', lastFrameAt: null, frames: 0, devices: 0 };
-            if (!this.isSecondary && !ownFactoryOnly) await this._startSecondaryEngines(db, runVersion);
+            if (!this.isSecondary && !ownFactoryOnly) await this._startSecondaryEngines(db, runVersion, sharedSettings);
             return;
         }
-        const rows = await db.all('SELECT * FROM settings');
-        if (runVersion !== this.runVersion) return;
-        const settings = {};
-        rows.forEach(r => { settings[r.key] = r.value; });
+        if (!sharedSettings) {
+            const rows = await db.all('SELECT * FROM settings');
+            if (runVersion !== this.runVersion) return;
+            sharedSettings = {};
+            rows.forEach(r => { sharedSettings[r.key] = r.value; });
+        }
+        const settings = { ...sharedSettings };
         const factoryRows = await db.all('SELECT `key`, value FROM factory_settings WHERE factory_id = ?', [factoryId]);
         if (runVersion !== this.runVersion) return;
         factoryRows.forEach(row => { settings[row.key] = row.value; });
@@ -103,9 +128,9 @@ class DataEngine {
                     await this._startIntegratedPlcMode();
                     break;
                 case 'simulation':
-                default:
-                    await this._startSimulationMode();
+                    await this._startSimulationMode(sharedSettings);
                     break;
+                default: throw new Error('数据来源无效');
             }
         } catch (error) {
             if (runVersion === this.runVersion) {
@@ -116,7 +141,7 @@ class DataEngine {
             }
             throw error;
         }
-        if (!this.isSecondary && !ownFactoryOnly && runVersion === this.runVersion) await this._startSecondaryEngines(db, runVersion);
+        if (!this.isSecondary && !ownFactoryOnly && runVersion === this.runVersion) await this._startSecondaryEngines(db, runVersion, sharedSettings);
         if (runVersion === this.runVersion) this.configLoadedAt = Date.now();
     }
 
@@ -130,15 +155,22 @@ class DataEngine {
         return true;
     }
 
-    async _startSecondaryEngines(db, runVersion) {
-        const factories = await db.all('SELECT id FROM factories');
+    async _startSecondaryEngines(db, runVersion, globalSettings = null) {
+        const factories = await db.all('SELECT id, collection_enabled FROM factories');
         if (runVersion !== this.runVersion) return;
+        let sharedSettings = globalSettings;
+        if (!sharedSettings && factories.some(factory => String(factory.id) !== this.activeFactoryId && Number(factory.collection_enabled ?? 1) !== 0)) {
+            const rows = await db.all('SELECT * FROM settings');
+            if (runVersion !== this.runVersion) return;
+            sharedSettings = {};
+            rows.forEach(r => { sharedSettings[r.key] = r.value; });
+        }
         const silentWs = { broadcastDeviceData() {}, broadcastStatus() {} };
         await Promise.all(factories.filter(factory => String(factory.id) !== this.activeFactoryId).map(async factory => {
             const id = String(factory.id);
-            const engine = new DataEngine(silentWs, { factoryId: id, isSecondary: true, displayOnly: this.displayOnly });
+            const engine = new DataEngine(silentWs, { factoryId: id, isSecondary: true, displayOnly: this.displayOnly, writer: this.writer });
             this.factoryEngines.set(id, engine);
-            try { await engine.start(); }
+            try { await engine.start({ globalSettings: sharedSettings, factoryRow: factory }); }
             catch (error) { console.warn(`[DataEngine] 工厂 ${id} 采集启动失败:`, error.message); }
             if (runVersion !== this.runVersion) engine.stop();
         }));
@@ -148,18 +180,17 @@ class DataEngine {
         const id = String(factoryId);
         let engine = id === this.activeFactoryId ? this : this.factoryEngines.get(id);
         if (!engine) {
-            engine = new DataEngine({ broadcastDeviceData() {}, broadcastStatus() {} }, { factoryId: id, isSecondary: true, displayOnly: this.displayOnly });
+            engine = new DataEngine({ broadcastDeviceData() {}, broadcastStatus() {} }, { factoryId: id, isSecondary: true, displayOnly: this.displayOnly, writer: this.writer });
             this.factoryEngines.set(id, engine);
         }
         const previous = [...engine.deviceSnapshots.values()];
+        const previousMode = engine.currentMode;
         // Read the persisted switch in start(), not an out-of-order IPC value.
         // Keep every other factory's readers, timers and metric state intact.
         await engine.start({ ownFactoryOnly: true });
-        if (engine.collectorStatus.status === 'stopped' && previous.length) {
-            engine.wsServer.broadcastDeviceData(previous.map(device => ({ ...device,
-                quality: Object.fromEntries(['analog', 'status', 'digital'].map(group => [group,
-                    Object.fromEntries(Object.keys(device[group] || {}).map(key => [key, 'bad']))]))
-            })));
+        if (engine.collectorStatus.status === 'stopped' || previousMode !== engine.currentMode) {
+            const missing = previous.filter(device => !engine.deviceSnapshots.has(device.furnace_id));
+            if (missing.length) engine.wsServer.broadcastDeviceData(missing.map(disconnectedFrame));
         }
         return { factoryId: id, status: engine.getStatus() };
     }
@@ -194,8 +225,8 @@ class DataEngine {
 
     getFactoryStatuses() {
         const result = {};
-        if (this.activeFactoryId) result[this.activeFactoryId] = { ...this.getStatus(), lastMetricSavedAt: this.lastMetricSavedAt, metricSummary: this.metricSummary };
-        for (const [id, engine] of this.factoryEngines) result[id] = { ...engine.getStatus(), lastMetricSavedAt: engine.lastMetricSavedAt, metricSummary: engine.metricSummary };
+        if (this.activeFactoryId) result[this.activeFactoryId] = { ...this.getStatus(), lastMetricSnapshotAt: this.lastMetricSnapshotAt, lastMetricSavedAt: this.lastMetricSavedAt, metricSummary: this.metricSummary };
+        for (const [id, engine] of this.factoryEngines) result[id] = { ...engine.getStatus(), lastMetricSnapshotAt: engine.lastMetricSnapshotAt, lastMetricSavedAt: engine.lastMetricSavedAt, metricSummary: engine.metricSummary };
         return result;
     }
 
@@ -248,11 +279,12 @@ class DataEngine {
             plcStatus: simulationDevices ? { ...this.plcStatus, devices: simulationDevices } : this.plcStatus,
             collectorStatus: this.collectorStatus,
             eventStorageStatus: { ...this.eventStorageStatus },
-            historyStorageStatus:{...this.historyStorageStatus,retention:'configured',policy:{...this.historyPolicy}}
+            historyStorageStatus:{...this.historyStorageStatus,retention:'configured',policy:{...this.historyPolicy},
+                gap:this.historyGap ? { ...this.historyGap } : null}
         };
     }
 
-    _simulationDeviceStatuses(observedAt) {
+    _simulationStatusContext(observedAt) {
         const simulator = this.simulator;
         const interval = Number(simulator?.pollIntervalMs);
         const freshnessMs = Math.max(6000, (Number.isFinite(interval) && interval >= 100 && interval <= 60000 ? interval : 2000) * 3);
@@ -263,65 +295,63 @@ class DataEngine {
         const failed = ['error', 'offline', 'disconnected'].includes(plcState)
             || ['error', 'offline', 'disconnected', 'recovering', 'unresponsive'].includes(collectorState);
         const running = !stopped && !failed && ['simulating', 'connected'].includes(plcState);
+        return { observedAt, freshnessMs, stopped, failed, running };
+    }
+
+    _simulationDeviceStatus(device, context) {
+        const deviceId = String(device?.id ?? '').trim();
+        if (!deviceId) return null;
+        const { observedAt, freshnessMs, stopped, failed, running } = context;
+        const stored = this.deviceSnapshots.get(deviceId);
+        // A configured device is never assigned a different device's last
+        // frame, and snapshot counts cannot identify which devices work.
+        const snapshot = String(stored?.furnace_id ?? '') === deviceId ? stored : null;
+        const rawTimestamp = snapshot?.timestamp;
+        const timestamp = rawTimestamp == null || rawTimestamp === '' ? NaN : Number.isFinite(Number(rawTimestamp))
+            ? Number(rawTimestamp) : Date.parse(rawTimestamp);
+        const lastReadAt = Number.isFinite(timestamp) && timestamp > 0 ? timestamp : null;
+        const qualityValues = Object.values(snapshot?.quality || {}).flatMap(group => Object.values(group || {}));
+        const reportedQuality = snapshot ? this._deviceQuality(snapshot) : 'good';
+        const quality = reportedQuality !== 'good' ? reportedQuality
+            : !qualityValues.length || qualityValues.some(value => value !== 'good') ? 'unknown' : 'good';
+        const stale = lastReadAt !== null && (lastReadAt > observedAt || observedAt - lastReadAt > freshnessMs);
+        let status = 'starting', connectionQuality = 'unknown';
+        if (stopped) { status = 'stopped'; connectionQuality = 'bad'; }
+        else if (failed || snapshot?.status?.online === false || quality === 'bad') { status = 'error'; connectionQuality = 'bad'; }
+        else if (stale || quality === 'stale') { status = 'stale'; connectionQuality = 'stale'; }
+        else if (running && lastReadAt !== null && quality === 'good') { status = 'connected'; connectionQuality = 'good'; }
+        return { deviceId, deviceName: String(device.name || deviceId), status, quality: connectionQuality, lastReadAt, freshnessMs };
+    }
+
+    _simulationDeviceStatuses(observedAt) {
+        const context = this._simulationStatusContext(observedAt);
         const seen = new Set();
-        return (simulator?.devices || []).flatMap(device => {
+        return (this.simulator?.devices || []).flatMap(device => {
             const deviceId = String(device?.id ?? '').trim();
             if (!deviceId || seen.has(deviceId)) return [];
             seen.add(deviceId);
-            const stored = this.deviceSnapshots.get(deviceId);
-            // A configured device is never assigned a different device's last
-            // frame, and snapshot counts cannot identify which devices work.
-            const snapshot = String(stored?.furnace_id ?? '') === deviceId ? stored : null;
-            const rawTimestamp = snapshot?.timestamp;
-            const timestamp = rawTimestamp == null || rawTimestamp === '' ? NaN : Number.isFinite(Number(rawTimestamp))
-                ? Number(rawTimestamp) : Date.parse(rawTimestamp);
-            const lastReadAt = Number.isFinite(timestamp) && timestamp > 0 ? timestamp : null;
-            const qualityValues = Object.values(snapshot?.quality || {}).flatMap(group => Object.values(group || {}));
-            const reportedQuality = snapshot ? this._deviceQuality(snapshot) : 'good';
-            const quality = reportedQuality !== 'good' ? reportedQuality
-                : !qualityValues.length || qualityValues.some(value => value !== 'good') ? 'unknown' : 'good';
-            const stale = lastReadAt !== null && (lastReadAt > observedAt || observedAt - lastReadAt > freshnessMs);
-            let status = 'starting', connectionQuality = 'unknown';
-            if (stopped) { status = 'stopped'; connectionQuality = 'bad'; }
-            else if (failed || snapshot?.status?.online === false || quality === 'bad') { status = 'error'; connectionQuality = 'bad'; }
-            else if (stale || quality === 'stale') { status = 'stale'; connectionQuality = 'stale'; }
-            else if (running && lastReadAt !== null && quality === 'good') { status = 'connected'; connectionQuality = 'good'; }
-            return [{ deviceId, deviceName: String(device.name || deviceId), status, quality: connectionQuality, lastReadAt, freshnessMs }];
+            const row = this._simulationDeviceStatus(device, context);
+            return row ? [row] : [];
         });
     }
 
     getPointRuntimeValues(deviceId, points = []) {
-        if (this.plcReader?.getPointRuntimeValues) {
+        if (this.currentMode === 'integrated_plc' && this.plcReader?.getPointRuntimeValues) {
             return { ...this.plcReader.getPointRuntimeValues(deviceId, points), sourceMode: this.currentMode };
         }
 
-        const deviceStatus = (this.currentMode === 'simulation' ? this._simulationDeviceStatuses(Date.now()) : this.plcStatus?.devices || []).find(device => device.deviceId === deviceId) || null;
-        const snapshot = this.deviceSnapshots?.get(deviceId);
-        return {
-            sourceMode: this.currentMode,
-            deviceStatus,
-            snapshotTimestamp: snapshot?.timestamp || null,
-            points: points.map(point => {
-                const category = point.category || 'analog', field = point.value_role || point.name;
-                const reading = this.currentMode === 'simulation' ? snapshot?.simulationPoints?.[String(point.id)] : null;
-                const value = this.currentMode === 'simulation' && snapshot?.simulationPoints
-                    ? reading?.value ?? null : snapshot?.[category]?.[field] ?? null;
-                const timestamp = new Date(reading?.timestamp || snapshot?.timestamp || 0).getTime();
-                const sampleMs = this.currentMode === 'simulation' ? Math.max(Number(point.sample_interval_ms || 1000), this.simulator?.pollIntervalMs || 0) : Number(point.sample_interval_ms || 1000);
-                const stale = !timestamp || Date.now() - timestamp > Math.max(6000, sampleMs * 3);
-                return ({
-                ...point,
-                category_resolved: point.category || 'analog',
-                field_name: point.value_role || point.name,
-                plc_address: point.plc_tag || '',
-                value,
-                quality: value === null || snapshot?.status?.online === false ? 'bad' : stale ? 'stale' : reading?.quality || snapshot?.quality?.[category]?.[field] || deviceStatus?.quality || 'good',
-                lastReadAt: value === null ? null : reading?.timestamp || snapshot?.timestamp || null,
-                simulationManual: this.currentMode === 'simulation' && reading?.manual === true,
-                simulationOverriddenAt: reading?.overriddenAt || null,
-                sourceMode: this.currentMode
-            }); })
-        };
+        let deviceStatus = null;
+        if (this.currentMode === 'simulation') {
+            const device = this.simulator?.devicesById?.get(String(deviceId))
+                || (this.simulator?.devices || []).find(item => String(item?.id) === String(deviceId));
+            deviceStatus = device ? this._simulationDeviceStatus(device, this._simulationStatusContext(Date.now())) : null;
+        } else {
+            deviceStatus = (this.plcStatus?.devices || []).find(device => device.deviceId === deviceId) || null;
+        }
+        return readSnapshotPoints(this.deviceSnapshots.get(deviceId), deviceId, points, {
+            mode:this.currentMode, deviceStatus, stopped:this.simulator?.stopped,
+            pollMs:this.simulator?.pollIntervalMs || 0
+        });
     }
 
     setSimulationPointValue(point, value, reset = false, factoryId = '') {
@@ -331,21 +361,41 @@ class DataEngine {
     }
 
     _normalizeMode(mode) {
-        const value = String(mode || '').trim();
-        if (value === 'external' || this.displayOnly && value !== 'simulation') return 'external';
-        return value === 'simulation' ? 'simulation' : 'integrated_plc';
+        return resolveDataMode(mode, !this.displayOnly && !!PlcReader);
     }
 
     _publishRealtimeData(deviceDataArray) {
         if (!Array.isArray(deviceDataArray) || deviceDataArray.length === 0) return;
-        if(!this.historyStopped && ['simulation','integrated_plc'].includes(this.currentMode)) {
-            try {
-                const records=selectSamples(observedSamples(this.activeFactoryId || this.fixedFactoryId || 'factory_default',deviceDataArray,this.currentMode),this.historyPolicy,this.pointHistoryPolicies);
-                if(records.length){this.alarmOutboxProvider().recordSamples(this.activeFactoryId || this.fixedFactoryId || 'factory_default',records);this.historyJournalError=null;this._flushPointSamples().catch(()=>{});}
-            } catch(error){this.historyJournalError=error.message;this.historyStorageStatus={status:'error',stage:'journal',pendingSamples:this.historyStorageStatus.pendingSamples,lastError:error.message};console.warn('[PointHistory] 原始采样持久记录失败:',error.message);}
-        }
+        const factoryId = this.activeFactoryId || this.fixedFactoryId || 'factory_default';
+        if (!['integrated_plc','simulation'].includes(this.currentMode)) return;
+        deviceDataArray = deviceDataArray.filter(frame => frame?.furnace_id &&
+            (frame.sessionId == null || frame.sessionId === this.sessionId) &&
+            (!frame.sourceMode || frame.sourceMode === this.currentMode) &&
+            (!frame.factoryId || String(frame.factoryId) === String(factoryId)));
+        if (!deviceDataArray.length) return;
+        const now = Date.now();
+        const alarmsByDevice = new Map();
         for (const device of deviceDataArray) {
-            const pointAlarms = pointAlarmReadings(device);
+            device.factoryId = String(factoryId);
+            device.sourceMode = this.currentMode;
+            device.sessionId = this.sessionId;
+            device.sequence = ++this.sequence;
+            // Merged slow fields retain the sequence of their own scan.
+            const scanned = device[observedFields] || device.pointMeta;
+            const connection = device.communicationOnline == null ? device.status : {online:device.communicationOnline};
+            if (scanned) for (const [key,meta] of Object.entries(scanned)) {
+                if (!meta.id) continue;
+                meta.sampleSequence = device.sequence;
+                const dot = key.indexOf('.'), group = key.slice(0,dot), field = key.slice(dot+1);
+                const qualities = device.quality?.[group];
+                if (qualities?.[field] !== 'good') continue;
+                const value = device[group]?.[field];
+                qualities[field] = (meta.sourceMode && meta.sourceMode !== this.currentMode)
+                    || value == null || (typeof value === 'number' && !Number.isFinite(value)) ? 'bad'
+                    : sampleQuality('good',meta.timestamp,meta.sample_interval_ms,connection,now);
+            }
+            const pointAlarms = pointAlarmReadings(device,now);
+            alarmsByDevice.set(device, pointAlarms);
             if (pointAlarms.length) {
                 const active = pointAlarms.some(point => point.alarm === true);
                 const unknown = pointAlarms.some(point => point.alarm === null);
@@ -357,24 +407,71 @@ class DataEngine {
                     device.quality = { ...device.quality, status: { ...device.quality?.status, alarm: device.alarmSummary.quality } };
                 }
             }
-            if (device?.furnace_id) this.deviceSnapshots.set(device.furnace_id, device);
+            this.deviceSnapshots.set(device.furnace_id, device);
         }
         const snapshots = [...this.deviceSnapshots.values()];
+        // A failure/disconnect frame (communicationOnline === false and all-bad
+        // quality) must never overwrite collectorStatus back to 'connected' or
+        // fabricate a fresh lastFrameAt timestamp.
+        const hasLiveFrame = deviceDataArray.some(device => device?.communicationOnline === true
+            || (device?.communicationOnline !== false && this._deviceQuality(device) !== 'bad'));
 
         this.collectorStatus = {
             ...this.collectorStatus,
-            status: 'connected',
-            message: `内置采集器数据正常 (${snapshots.length} 台设备)`,
-            lastFrameAt: Date.now(),
+            ...(hasLiveFrame ? {
+                status: 'connected',
+                message: `内置采集器数据正常 (${snapshots.length} 台设备)`,
+                lastFrameAt: Date.now()
+            } : {}),
             frames: this.collectorStatus.frames + 1,
             devices: snapshots.length
         };
 
+        // Persist observed alarm edges first; history and display consume
+        // these very same committed frames, never a second protocol read.
+        this._recordAlarmEvents(deviceDataArray, alarmsByDevice).catch(() => {});
+        // Collector IPC must not wait for history encoding or database delivery.
+        // A failed display transport must not prevent journaling the scan.
+        try { this.wsServer.broadcastDeviceData(deviceDataArray); }
+        catch (error) { console.warn('[DataEngine] 实时帧发送失败:', error.message); }
+        if (!this.historyStopped) {
+            let uncommitted = 0;
+            try {
+                const records=observedSamples(factoryId,deviceDataArray,this.currentMode,this.historyPolicy,this.pointHistoryPolicies,!!this.writer);
+                if (records.length) {
+                    uncommitted = records.length;
+                    const journal = this.alarmOutboxProvider();
+                    if (this.writer) journal.recordFrame(factoryId, records);
+                    else journal.recordSamples(factoryId, records);
+                    uncommitted = 0;
+                    if (this.historyGap?.paused) {
+                        this.historyGap.paused = false;
+                        console.warn('[PointHistory] 历史写入恢复，本次运行未入队采样数:', this.historyGap.samples);
+                    }
+                    this.historyJournalError = null;
+                    // Keep journaling every observation, but let the scheduled
+                    // retry own delivery while the business DB is unavailable.
+                    if (journal.pendingSamples) this.historyStorageStatus.pendingSamples = journal.pendingSamples(factoryId);
+                    const backingOff = this.historyRetryTimer && this.historyStorageStatus.status === 'error';
+                    if (!backingOff && !this.historyWritePending) {
+                        this._flushPointSamples().catch(() => {});
+                    }
+                }
+            } catch (error) {
+                if (uncommitted) {
+                    this.historyGap = { samples:(this.historyGap?.samples || 0) + uncommitted,
+                        firstAt:this.historyGap?.firstAt || now, lastAt:now, paused:true, reason:error.message };
+                }
+                if (this.historyJournalError !== error.message)
+                    console.warn('[PointHistory] 原始采样持久记录失败:', error.message);
+                this.historyJournalError = error.message;
+                this.historyStorageStatus = { status:'error', stage:'journal',
+                    pendingSamples:this.historyStorageStatus.pendingSamples, lastError:error.message };
+            }
+        }
         this._recordMetrics(snapshots).catch(e => {
             console.warn('[DataEngine] 指标快照写入失败:', e.message);
         });
-        this._recordAlarmEvents(deviceDataArray).catch(() => {});
-        this.wsServer.broadcastDeviceData(deviceDataArray);
     }
 
     _recordMetrics(deviceDataArray) {
@@ -389,6 +486,11 @@ class DataEngine {
         return tracked;
     }
 
+    _deliver(type, payload, active) {
+        return this.writer ? this.writer.send(type, payload)
+            : deliverTelemetry({ getDb, getDbStatus }, type, payload, active);
+    }
+
     _flushPointSamples() {
         if(this.historyStopped)return Promise.resolve();
         if(this.historyWritePending)return this.historyWritePending;
@@ -398,18 +500,18 @@ class DataEngine {
             if(typeof journal.sampleBatch!=='function')return;
             try {
                 for(let batch=0;batch<16 && !this.historyStopped;batch++) {
-                    const records=journal.sampleBatch(factoryId,128);if(!records.length)break;
-                    const db=await getDb();
-                    await db.transaction(async tx=>{
-                        const existing=new Set((await tx.all(`SELECT sample_key FROM point_samples WHERE sample_key IN (${records.map(()=>'?').join(',')})`,records.map(r=>r.sampleKey))).map(r=>r.sample_key));
-                        const missing=records.filter(r=>!existing.has(r.sampleKey));if(!missing.length)return;
-                        await tx.run(`INSERT INTO point_samples (sample_key,factory_id,device_id,point_id,point_key,point_name,unit,source_mode,sampled_at,value_json,value_number,quality,retention_until)
-                            VALUES ${missing.map(()=>'(?,?,?,?,?,?,?,?,?,?,?,?,?)').join(',')}`,missing.flatMap(r=>[r.sampleKey,r.factoryId,r.deviceId,r.pointId,r.pointKey,r.pointName,r.unit,r.sourceMode,r.sampledAt,r.valueJson,r.valueNumber,r.quality,r.retentionUntil ?? null]));
-                    });
+                    journal.checkHistoryCapacity?.();
+                    const records = journal.sampleBatch(factoryId, 128);
+                    const blocks = !records.length && journal.historyBlocks?.(factoryId, this.writer ? 4096 : 1024);
+                    if (!records.length && !blocks?.length) break;
+                    if (blocks) await this._deliver('block', { factoryId, blocks });
+                    else await this._deliver('history', records);
                     // The business transaction above is durable before any
                     // queue removal. Lost batch acknowledgements replay safely
                     // through sample_key deduplication on the next attempt.
-                    journal.acknowledgeSamples(records);
+                    if (blocks) journal.acknowledgeBlock(factoryId, blocks);
+                    else journal.acknowledgeSamples(records);
+                    this.historyStorageStatus.pendingSamples = journal.pendingSamples(factoryId);
                     await new Promise(resolve=>setImmediate(resolve));
                 }
                 this.historyStorageStatus=this.historyJournalError?{status:'error',stage:'journal',pendingSamples:journal.pendingSamples(factoryId),lastError:this.historyJournalError}:{status:'healthy',pendingSamples:journal.pendingSamples(factoryId),lastError:null};
@@ -429,41 +531,57 @@ class DataEngine {
         if (now - this.lastMetricSnapshotAt < this.metricSnapshotIntervalMs) return;
         this.lastMetricSnapshotAt = now;
 
-        const db = await getDb();
-        if (runVersion !== this.runVersion) return;
         const factoryId = this.activeFactoryId || 'factory_default';
+        const deviceIsOnline = (d) => Boolean(this.plcReader?.deviceStatus?.get(d.furnace_id)?.online
+            ?? d.communicationOnline ?? (this._deviceQuality(d) !== 'bad'));
+        const validStatusField = (d, field, online) => {
+            if (!online) return null;
+            const quality = d.quality?.status?.[field];
+            if (quality && quality !== 'good') return null;
+            const meta = d.pointMeta?.[`status.${field}`];
+            if (meta && Number.isFinite(Number(meta.timestamp)) && Number(meta.timestamp) > 0) {
+                if (sampleQuality(quality || 'good', Number(meta.timestamp), meta.sample_interval_ms, { online }, now) !== 'good') return null;
+            }
+            return d.status?.[field];
+        };
+        const hasActiveDeviceAlarm = (d, online) => {
+            if (!online) return false;
+            const pointAlarms = pointAlarmReadings(d, now);
+            if (pointAlarms.length) return pointAlarms.some(point => point.alarm === true);
+            if (d.alarmSummary) return d.alarmSummary.quality === 'good' && d.alarmSummary.active === true;
+            return !!validStatusField(d, 'alarm', online);
+        };
         const totalDevices = deviceDataArray.length;
-        const runningDevices = deviceDataArray.filter(d => !!d.status?.running).length;
-        const alarmDevices = deviceDataArray.filter(d => !!d.status?.alarm).length;
-        const onlineDevices = deviceDataArray.filter(d => this._deviceQuality(d) !== 'bad').length;
-        const avgTemp = this._avg(deviceDataArray.map(d => Number(d.analog?.actual_temp)).filter(Number.isFinite));
-        const currentOutput = Math.round(runningDevices * 180 + Math.max(0, avgTemp - 760));
-        const dailyTarget = Math.max(totalDevices * 250, 1);
-        const overallOee = totalDevices ? Math.max(0, Math.min(99.9, (runningDevices / totalDevices) * 92 - alarmDevices * 4)) : 0;
-        const energyConsumption = Math.round((avgTemp || 0) * Math.max(runningDevices, 1) * 0.72);
-
-        if (this.historyPolicy.metricMode !== 'off') await db.run(`INSERT INTO metric_snapshots (
-            factory_id, current_output, daily_target, overall_oee, energy_consumption,
-            running_devices, alarm_devices, online_devices, total_devices, retention_until
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
+        let runningDevices = 0;
+        let alarmDevices = 0;
+        let onlineDevices = 0;
+        for (const d of deviceDataArray) {
+            const online = deviceIsOnline(d);
+            if (!online) continue;
+            onlineDevices += 1;
+            if (validStatusField(d, 'running', online)) runningDevices += 1;
+            if (hasActiveDeviceAlarm(d, online)) alarmDevices += 1;
+        }
+        // No approved production sources/formulas. Explicit NULL avoids the
+        // legacy column defaults turning missing business data into zero.
+        this.metricSummary = { runningDevices, alarmDevices, onlineDevices, totalDevices };
+        if (this.historyPolicy.metricMode === 'off') return;
+        if (this.writer) this.alarmOutboxProvider().checkHistoryCapacity?.();
+        await this._deliver('metrics', [
             factoryId,
-            currentOutput,
-            dailyTarget,
-            parseFloat(overallOee.toFixed(1)),
-            energyConsumption,
+            null, null, null, null,
             runningDevices,
             alarmDevices,
             onlineDevices,
             totalDevices,
             this.historyPolicy.metricMode === 'permanent' ? null : now + this.historyPolicy.metricDays * DAY_MS
-        ]);
+        ], () => runVersion === this.runVersion);
         if (runVersion === this.runVersion) {
-            if (this.historyPolicy.metricMode !== 'off') this.lastMetricSavedAt = Date.now();
-            this.metricSummary = { currentOutput, dailyTarget, overallOee: parseFloat(overallOee.toFixed(1)), energyConsumption, runningDevices, alarmDevices, onlineDevices, totalDevices };
+            this.lastMetricSavedAt = Date.now();
         }
     }
 
-    _recordAlarmEvents(deviceDataArray) {
+    _recordAlarmEvents(deviceDataArray, alarmsByDevice) {
         if (this.alarmStorageStopped) return Promise.resolve();
         try { assertNoPendingSiteRecovery(); }
         catch (error) { this._alarmStorageFailure(error, 'recovery'); return Promise.reject(error); }
@@ -472,27 +590,36 @@ class DataEngine {
             const records = [];
             for (const device of deviceDataArray) {
                 if (!device.furnace_id) continue;
-                const pointAlarms = pointAlarmReadings(device);
+                const pointAlarms = alarmsByDevice?.get(device) ?? pointAlarmReadings(device);
                 if (pointAlarms.length) {
-                    records.push(...pointAlarms.filter(point => point.alarm !== null));
+                    records.push(...pointAlarms.filter(point => point.observed && point.alarm !== null));
                     continue; // No duplicate device-total event for configured trigger points.
                 }
-                if (!device.furnace_id || device.status?.alarm == null || ['bad', 'stale'].includes(device.quality?.status?.alarm)) continue;
-                if (this.alarmState.has(device.furnace_id) && this.alarmState.get(device.furnace_id) === !!device.status.alarm) continue;
+                if (device.communicationOnline === false || device.status?.alarm == null) continue;
+                const statusAlarmQuality = device.quality?.status?.alarm;
+                if (statusAlarmQuality ? statusAlarmQuality !== 'good' : this.currentMode === 'integrated_plc') continue;
+                if (this.eventStorageStatus.status !== 'error' && this.alarmState.get(device.furnace_id) === !!device.status.alarm) continue;
                 records.push({ deviceId: String(device.furnace_id), deviceName: String(device.furnace_name || device.furnace_id).slice(0, 180),
                     alarm: !!device.status.alarm, quality: this._deviceQuality(device), occurredAt: Date.now() });
             }
             if (!records.length) return Promise.resolve();
+            for (const record of records) record.sourceMode = this.currentMode;
             const outbox = this.alarmOutboxProvider();
             const added = outbox.record(factoryId, records);
             for (const record of records) if (!record.pointId) this.alarmState.set(record.deviceId, record.alarm);
             this.eventStorageStatus.pendingEvents = outbox.pending(factoryId);
             // Unchanged samples never create pending Promise chains or retain
             // full PLC frames while the business database is blocked.
-            if (!added || this.alarmWritePending || this.alarmRetryTimer) return Promise.resolve();
+            const replayed = this.eventStorageStatus.heldBatches || this.eventStorageStatus.volatileBatches;
+            if (replayed) {
+                clearTimeout(this.alarmRetryTimer);
+                this.alarmRetryTimer = null;
+            }
+            if ((!added && !replayed) || this.alarmWritePending || this.alarmRetryTimer) return Promise.resolve();
             return this._drainAlarmEvents();
         } catch (error) {
             this._alarmStorageFailure(error, 'journal');
+            this._scheduleAlarmRetry();
             return Promise.reject(error);
         }
     }
@@ -500,7 +627,20 @@ class DataEngine {
     _alarmStorageFailure(error, stage) {
         const message = `${stage}: ${error.message}`;
         if (this.eventStorageStatus.lastError !== message) console.warn('[DataEngine] 报警事件持久化降级:', message);
-        this.eventStorageStatus = { ...this.eventStorageStatus, status: 'error', lastError: message, failedAt: Date.now() };
+        this.eventStorageStatus = { ...this.eventStorageStatus, status: 'error', lastError: message, failedAt: Date.now(),
+            heldBatches: error.heldBatches ?? this.eventStorageStatus.heldBatches ?? 0,
+            volatileBatches: error.volatileBatches ?? this.eventStorageStatus.volatileBatches ?? 0,
+            unpersistedBatches: (this.eventStorageStatus.unpersistedBatches || 0) + (error.alarmNotPersisted ? 1 : 0) };
+    }
+
+    _scheduleAlarmRetry() {
+        if (this.alarmStorageStopped || this.alarmRetryTimer) return;
+        const delay = Math.min(60000, 1000 * 2 ** Math.min(this.alarmRetryCount++, 6));
+        this.alarmRetryTimer = setTimeout(() => {
+            this.alarmRetryTimer = null;
+            this._drainAlarmEvents().catch(() => {});
+        }, delay);
+        this.alarmRetryTimer.unref?.();
     }
 
     _drainAlarmEvents() {
@@ -508,54 +648,36 @@ class DataEngine {
         try { assertNoPendingSiteRecovery(); }
         catch (error) { this._alarmStorageFailure(error, 'recovery'); return Promise.reject(error); }
         const runVersion = this.runVersion;
-        const factoryId = this.activeFactoryId || 'factory_default';
+        const factoryId = this.activeFactoryId || this.fixedFactoryId || 'factory_default';
         let outbox;
         const pending = (async () => {
             outbox = this.alarmOutboxProvider();
             while (!this.alarmStorageStopped && runVersion === this.runVersion) {
+                if (outbox.replayHeld?.(factoryId, 16) === false) {
+                    await new Promise(resolve => setImmediate(resolve));
+                    continue;
+                }
+                this.eventStorageStatus.heldBatches = 0;
+                this.eventStorageStatus.volatileBatches = 0;
                 const batch = outbox.batch(factoryId, 32);
                 if (!batch.length) break;
-                const db = await getDb();
                 for (const event of batch) {
                     if (this.alarmStorageStopped || runVersion !== this.runVersion) return;
-                    const existing = await db.get('SELECT collector_event_id FROM event_logs WHERE collector_event_id = ?', [event.eventKey]);
-                    if (this.alarmStorageStopped || runVersion !== this.runVersion) return;
-                    const value = event.pointId ? alarmEventValue(event) : String(event.alarm);
-                    if (event.pointId && !event.alarm) {
-                        // Keep the original trigger record complete as well as the recovery event.
-                        // Replays are idempotent after a lost acknowledgement.
-                        await db.run('UPDATE event_logs SET value=? WHERE factory_id=? AND collector_event_id=?',
-                            [value, event.factoryId, event.occurrenceId]);
-                    }
-                    if (existing?.collector_event_id !== event.eventKey) {
-                        // The unique collector key handles a commit followed by
-                        // a lost response/crash before the local acknowledgement.
-                        await db.run(`INSERT INTO event_logs (
-                            factory_id, event_type, level, source_id, title, message, value, quality, collector_event_id, occurred_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [
-                            event.factoryId, 'alarm', event.alarm ? 'critical' : 'info', event.deviceId,
-                            `${event.deviceName} ${event.alarm ? '报警触发' : '报警恢复'}`.slice(0, 255),
-                            event.pointId ? event.alarmText : event.alarm ? '设备实时数据出现报警状态' : '报警状态已恢复',
-                            value, event.quality, event.eventKey,
-                            new Date(event.occurredAt + ((getDbStatus?.().type || 'sqlite') === 'sqlite' ? 0 : 8 * 3600000)).toISOString().slice(0, 19).replace('T', ' ')
-                        ]);
-                    }
+                    const active = () => !this.alarmStorageStopped && runVersion === this.runVersion;
+                    await this._deliver('alarm', event, active);
+                    if (!active()) return; // leave committed but unconfirmed rows for idempotent replay
                     outbox.acknowledge(event);
                 }
                 await new Promise(resolve => setImmediate(resolve));
             }
             this.alarmRetryCount = 0;
-            this.eventStorageStatus = { status: 'healthy', pendingEvents: outbox.pending(factoryId), lastError: null, lastSavedAt: Date.now() };
+            const missing = this.eventStorageStatus.unpersistedBatches || 0;
+            this.eventStorageStatus = { status: missing ? 'error' : 'healthy', pendingEvents: outbox.pending(factoryId),
+                heldBatches: 0, volatileBatches: 0, unpersistedBatches: missing,
+                lastError: missing ? '存在未持久化报警批次，请核查' : null, lastSavedAt: Date.now() };
         })().catch(error => {
             this._alarmStorageFailure(error, outbox ? 'delivery' : 'journal');
-            if (!this.alarmStorageStopped && runVersion === this.runVersion) {
-                const delay = Math.min(60000, 1000 * 2 ** Math.min(this.alarmRetryCount++, 6));
-                this.alarmRetryTimer = setTimeout(() => {
-                    this.alarmRetryTimer = null;
-                    this._drainAlarmEvents().catch(() => {});
-                }, delay);
-                this.alarmRetryTimer.unref?.();
-            }
+            if (runVersion === this.runVersion) this._scheduleAlarmRetry();
             throw error;
         }).finally(() => {
             if (this.alarmWritePending === pending) this.alarmWritePending = null;
@@ -573,10 +695,6 @@ class DataEngine {
         return 'good';
     }
 
-    _avg(values) {
-        if (!values.length) return 0;
-        return values.reduce((sum, value) => sum + value, 0) / values.length;
-    }
 
     async _startIntegratedPlcMode() {
         if (this.displayOnly) throw new Error('请先安装采集插件');
@@ -592,7 +710,7 @@ class DataEngine {
             devices: 0
         };
 
-        const plcReader = new PlcReader({ profile: 'low_latency', factoryId: this.activeFactoryId });
+        const plcReader = new PlcReader({ profile: 'low_latency', factoryId: this.activeFactoryId }, this.deviceSnapshots);
         this.plcReader = plcReader;
         await plcReader.start(
             (deviceDataArray) => {
@@ -601,19 +719,19 @@ class DataEngine {
             },
             (statusInfo) => {
                 if (this.runVersion !== runVersion || this.plcReader !== plcReader) return;
-                this.plcStatus = statusInfo;
+                this.plcStatus = { ...statusInfo, factoryId: this.activeFactoryId, sourceMode: this.currentMode, sessionId: this.sessionId };
                 this.collectorStatus = {
                     ...this.collectorStatus,
                     status: statusInfo.status,
                     message: statusInfo.message,
                     lastStatusAt: statusInfo.timestamp || Date.now()
                 };
-                this.wsServer.broadcastStatus(statusInfo);
+                this.wsServer.broadcastStatus(this.plcStatus);
             }
         );
     }
 
-    async _startSimulationMode() {
+    async _startSimulationMode(globalSettings = null) {
         console.log('[DataEngine] 模拟模式: 生成模拟数据 -> WebSocket');
         const runVersion = this.runVersion;
 
@@ -626,7 +744,7 @@ class DataEngine {
             },
             (statusInfo) => {
                 if (this.runVersion !== runVersion || this.simulator !== simulator) return;
-                this.plcStatus = statusInfo;
+                this.plcStatus = { ...statusInfo, factoryId: this.activeFactoryId, sourceMode: this.currentMode, sessionId: this.sessionId };
                 this.collectorStatus = {
                     status: statusInfo.status,
                     message: statusInfo.message,
@@ -634,8 +752,9 @@ class DataEngine {
                     frames: this.collectorStatus.frames,
                     devices: this.collectorStatus.devices
                 };
-                this.wsServer.broadcastStatus(statusInfo);
-            }
+                this.wsServer.broadcastStatus(this.plcStatus);
+            },
+            { globalSettings }
         );
     }
 }
