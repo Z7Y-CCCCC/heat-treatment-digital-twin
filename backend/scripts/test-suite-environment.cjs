@@ -5,7 +5,7 @@ const { requireTestPath } = require('./integration-test-utils.cjs');
 // Test-only process inputs. Production identity defaults are unchanged; every
 // suite child instead owns a fresh machine anchor and Windows ProgramData root.
 function createSuiteTestEnvironment(directory, script, inherited = process.env) {
-    if (!/^[a-z0-9][a-z0-9_.-]*\.cjs$/i.test(script)) throw new Error('Invalid suite test script name');
+    if (!/^[a-z0-9][a-z0-9_.-]*\.(?:cjs|mjs)$/i.test(script)) throw new Error('Invalid suite test script name');
     const root = requireTestPath(path.join(directory, 'isolated-environments', script.slice(0, -4)));
     const env = { ...inherited };
     const exact = new Set(['test_base_url', 'admin_api_token', 'mcp_api_token', 'app_data_dir', 'app_user_data_dir',
