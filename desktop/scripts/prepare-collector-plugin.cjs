@@ -8,8 +8,8 @@ function buildCommit(source) {
     if (/^[a-f0-9]{40}$/.test(process.env.GITHUB_SHA || '')) return process.env.GITHUB_SHA;
     try { return require('node:child_process').execFileSync('git',['rev-parse','HEAD'],{cwd:source,windowsHide:true,stdio:['ignore','pipe','ignore'],encoding:'utf8'}).trim(); } catch { return ''; }
 }
-// Independent service distribution, no Unity, Electron or WebView binary.
-const RESOURCE_NAMES = ['backend', 'backend-dependencies.tar', 'runtime', 'mysql', 'shared', 'licensing', 'templates', 'ffmpeg'];
+// Independent service distribution, no Unity, Electron, WebView or desktop-only FFmpeg binary.
+const RESOURCE_NAMES = ['backend', 'backend-dependencies.tar', 'runtime', 'mysql', 'shared', 'licensing', 'templates'];
 function inventory(root) {
     const files = [];
     function walk(dir) {

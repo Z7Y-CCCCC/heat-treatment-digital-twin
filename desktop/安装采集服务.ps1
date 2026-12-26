@@ -6,7 +6,8 @@ param(
     [string]$ImportDataDirectory,
     [switch]$Uninstall,
     [switch]$CheckOnly,
-    [switch]$NewEmptyData
+    [switch]$NewEmptyData,
+    [switch]$AllowRunningDisplay
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'installer-process.ps1')
@@ -82,7 +83,7 @@ if ($ImportDataDirectory) {
     if (Get-ChildItem -LiteralPath $dataDirectory -Force | Select-Object -First 1) {
         throw '服务数据目录已有内容，拒绝覆盖；迁移请使用后台整站恢复。'
     }
-    $runningDesktop = Get-Process -Name '热处理数字孪生大屏', 'HeatTreatmentDigitalTwin', 'HeatTreatmentAdminHost' -ErrorAction SilentlyContinue
+    $runningDesktop = if ($AllowRunningDisplay) { $null } else { Get-Process -Name '热处理数字孪生大屏', 'HeatTreatmentDigitalTwin', 'HeatTreatmentAdminHost' -ErrorAction SilentlyContinue }
     if ($runningDesktop) { throw '迁移前请完全退出旧软件，不能复制正在使用的数据库。' }
     foreach ($name in @('data', 'uploads', 'mysql', 'machine-identity.json', 'machine-identity.json.bak', 'machine-identity.json.hardware')) {
         $sourcePath = Join-Path $source $name
@@ -131,27 +132,72 @@ if (-not [Diagnostics.EventLog]::SourceExists($serviceName)) {
 }
 # Service metadata is machine-owned. A standard desktop user can discover
 # its port, but cannot redirect a later elevated diagnostics read elsewhere.
-$security = [Security.AccessControl.DirectorySecurity]::new()
-$security.SetAccessRuleProtection($true,$false)
-$inherit = [Security.AccessControl.InheritanceFlags]'ContainerInherit,ObjectInherit'
-$propagate = [Security.AccessControl.PropagationFlags]::None
-foreach($sid in @('S-1-5-18','S-1-5-32-544')) {
-    $security.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.SecurityIdentifier]::new($sid),
-        [Security.AccessControl.FileSystemRights]::FullControl,$inherit,$propagate,[Security.AccessControl.AccessControlType]::Allow))
+function Test-DirectoryAclMatches([string]$Path, [hashtable]$RequiredRules, [switch]$RequireProtected, [string]$RequiredOwnerSid = '') {
+    try {
+        $acl = Get-Acl -LiteralPath $Path
+        if ($RequireProtected -and -not $acl.AreAccessRulesProtected) { return $false }
+        if ($RequiredOwnerSid) {
+            $ownerSid = $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value
+            if ($ownerSid -ne $RequiredOwnerSid) { return $false }
+        }
+        $expectedInherit = [Security.AccessControl.InheritanceFlags]'ContainerInherit,ObjectInherit'
+        $rules = @($acl.Access | Where-Object { -not $_.IsInherited })
+        if ($RequireProtected -and $rules.Count -ne $RequiredRules.Count) { return $false }
+        foreach ($key in $RequiredRules.Keys) {
+            $wantedRights = $RequiredRules[$key]
+            $matched = $rules | Where-Object {
+                $_.AccessControlType -eq [Security.AccessControl.AccessControlType]::Allow -and
+                ($_.InheritanceFlags -band $expectedInherit) -eq $expectedInherit -and
+                (($_.FileSystemRights -band $wantedRights) -eq $wantedRights) -and
+                ($_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value -eq $key)
+            } | Select-Object -First 1
+            if (-not $matched) { return $false }
+        }
+        return $true
+    } catch {
+        return $false
+    }
 }
-$security.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.SecurityIdentifier]::new('S-1-5-32-545'),
-    [Security.AccessControl.FileSystemRights]::ReadAndExecute,$inherit,$propagate,[Security.AccessControl.AccessControlType]::Allow))
-$security.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.NTAccount]::new("NT SERVICE\$serviceName"),
-    [Security.AccessControl.FileSystemRights]::ReadAndExecute,$inherit,$propagate,[Security.AccessControl.AccessControlType]::Allow))
-$security.SetOwner([Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'))
-Set-Acl -LiteralPath $machineDirectory -AclObject $security
+$serviceSid = ([Security.Principal.NTAccount]::new("NT SERVICE\$serviceName")).Translate([Security.Principal.SecurityIdentifier]).Value
+$machineWanted = @{
+    'S-1-5-18'     = [Security.AccessControl.FileSystemRights]::FullControl
+    'S-1-5-32-544' = [Security.AccessControl.FileSystemRights]::FullControl
+    'S-1-5-32-545' = [Security.AccessControl.FileSystemRights]::ReadAndExecute
+    $serviceSid    = [Security.AccessControl.FileSystemRights]::ReadAndExecute
+}
+if (-not (Test-DirectoryAclMatches $machineDirectory $machineWanted -RequireProtected -RequiredOwnerSid 'S-1-5-32-544')) {
+    $security = [Security.AccessControl.DirectorySecurity]::new()
+    $security.SetAccessRuleProtection($true,$false)
+    $inherit = [Security.AccessControl.InheritanceFlags]'ContainerInherit,ObjectInherit'
+    $propagate = [Security.AccessControl.PropagationFlags]::None
+    foreach($sid in @('S-1-5-18','S-1-5-32-544')) {
+        $security.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.SecurityIdentifier]::new($sid),
+            [Security.AccessControl.FileSystemRights]::FullControl,$inherit,$propagate,[Security.AccessControl.AccessControlType]::Allow))
+    }
+    $security.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.SecurityIdentifier]::new('S-1-5-32-545'),
+        [Security.AccessControl.FileSystemRights]::ReadAndExecute,$inherit,$propagate,[Security.AccessControl.AccessControlType]::Allow))
+    $security.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.NTAccount]::new("NT SERVICE\$serviceName"),
+        [Security.AccessControl.FileSystemRights]::ReadAndExecute,$inherit,$propagate,[Security.AccessControl.AccessControlType]::Allow))
+    $security.SetOwner([Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'))
+    Set-Acl -LiteralPath $machineDirectory -AclObject $security
+}
 $serviceGrant = 'NT SERVICE\{0}:(OI)(CI)M' -f $serviceName
-$aclCode = Invoke-InstallerProcess -FilePath (Join-Path $env:SystemRoot 'System32\icacls.exe') -NativeOutput -ArgumentList @($dataDirectory,'/inheritance:r','/grant:r','*S-1-5-18:(OI)(CI)F','*S-1-5-32-544:(OI)(CI)F',$serviceGrant)
-if ($aclCode -ne 0) { throw '无法设置服务数据目录权限。' }
+$dataWanted = @{
+    'S-1-5-18'     = [Security.AccessControl.FileSystemRights]::FullControl
+    'S-1-5-32-544' = [Security.AccessControl.FileSystemRights]::FullControl
+    $serviceSid    = [Security.AccessControl.FileSystemRights]::Modify
+}
+if (-not (Test-DirectoryAclMatches $dataDirectory $dataWanted -RequireProtected)) {
+    $aclCode = Invoke-InstallerProcess -FilePath (Join-Path $env:SystemRoot 'System32\icacls.exe') -NativeOutput -ArgumentList @($dataDirectory,'/inheritance:r','/grant:r','*S-1-5-18:(OI)(CI)F','*S-1-5-32-544:(OI)(CI)F',$serviceGrant)
+    if ($aclCode -ne 0) { throw '无法设置服务数据目录权限。' }
+}
 $linksDirectory = Join-Path $machineDirectory 'mysql-links'
 New-Item -ItemType Directory -Force -Path $linksDirectory | Out-Null
-$aclCode = Invoke-InstallerProcess -FilePath (Join-Path $env:SystemRoot 'System32\icacls.exe') -NativeOutput -ArgumentList @($linksDirectory,'/grant:r',$serviceGrant)
-if ($aclCode -ne 0) { throw '无法设置 MySQL 兼容路径权限。' }
+$linksWanted = @{ $serviceSid = [Security.AccessControl.FileSystemRights]::Modify }
+if (-not (Test-DirectoryAclMatches $linksDirectory $linksWanted)) {
+    $aclCode = Invoke-InstallerProcess -FilePath (Join-Path $env:SystemRoot 'System32\icacls.exe') -NativeOutput -ArgumentList @($linksDirectory,'/grant:r',$serviceGrant)
+    if ($aclCode -ne 0) { throw '无法设置 MySQL 兼容路径权限。' }
+}
 $startingService=Get-Service -Name $serviceName
 Start-InstallerService $startingService -TimeoutSeconds 900
 $readyDeadline = (Get-Date).AddMinutes(15)
@@ -161,7 +207,7 @@ do {
         if ($health.status -eq 'ok' -and $health.db.connected -eq $true -and $health.runtime.role -eq 'collector' -and $health.runtime.owner -eq 'windows-service' -and $health.runtime.serviceName -eq $serviceName) { break }
     } catch { }
     if ((Get-Date) -gt $readyDeadline) { throw "采集服务启动超时，请查看 $dataDirectory\logs" }
-    Start-Sleep -Seconds 1
+    Start-Sleep -Milliseconds 250
 } while ($true)
 Write-Host "采集服务已安装并设置为开机自动启动：$($configuration.backendOrigin)"
 Write-Host "现场数据：$dataDirectory；退出 Unity 不会停止采集服务。"

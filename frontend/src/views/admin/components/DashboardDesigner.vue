@@ -13,6 +13,7 @@ import { createDashboardDataStore } from '../../../runtime/DataStore.js'
 import {useWidgetClock,createWidgetPlaybackController,WidgetPlaybackKey} from '../../../runtime/widgetPlayback.js'
 import {playbackSelection,devicePoint} from '../../../../../shared/widgetPlayback.mjs'
 import DataSetBindingEditor from './DataSetBindingEditor.vue'
+import { vSlidingPill } from '../../../directives/slidingPill.js'
 import DataCatalogPicker from './DataCatalogPicker.vue'
 import WidgetDataBindingEditor from './WidgetDataBindingEditor.vue'
 import NavigationContentSettings from './NavigationContentSettings.vue'
@@ -3293,7 +3294,7 @@ onBeforeUnmount(() => {
     </Teleport>
     <DashboardIntegrationPanel v-if="integrationOpen" :definitions="documentModel.parameters" :api="integration.api" :run="runSoftwareMethod" :readonly="!canAdminPage('platform.designer','edit')" :views="views" :widgets="documentModel.widgets" :devices="devices" @apply="applyParameterDefinitions" @close="integrationOpen=false" />
     <header class="designer-toolbar">
-      <nav class="designer-mode-tabs" aria-label="设计器编辑模式">
+      <nav v-sliding-pill="{ bg: '#2864df', shadow: '0 2px 5px rgba(40,100,223,.2)', radius: '8px' }" class="designer-mode-tabs" aria-label="设计器编辑模式">
         <button type="button" :class="{active:designerMode==='layout'}" :aria-pressed="designerMode==='layout'" title="切换到画面布局编辑" @click="setDesignerMode('layout')"><svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><rect x="3" y="3" width="6" height="6" rx="1.3"/><rect x="11" y="3" width="6" height="6" rx="1.3"/><rect x="3" y="11" width="6" height="6" rx="1.3"/><rect x="11" y="11" width="6" height="6" rx="1.3"/></svg><span>画面布局</span></button>
         <button type="button" :disabled="loading || previewMode" :class="{active:designerMode==='tooltips'}" :aria-pressed="designerMode==='tooltips'" title="切换到悬停提示编辑" @click="setDesignerMode('tooltips')"><svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M5 3.5h10A2 2 0 0 1 17 5.5v7a2 2 0 0 1-2 2H9l-4 3v-3a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2Z"/><path d="M6.5 7.5h7m-7 3h4"/></svg><span>悬停提示</span></button>
       </nav>
@@ -3653,7 +3654,7 @@ onBeforeUnmount(() => {
           <div class="component-display-setting" aria-label="组件显示设置">
             <label><input type="checkbox" :checked="selectedWidget.visible !== false && selectedWidget.visible !== 0" aria-label="显示组件" @change="setWidgetVisibility(selectedWidget, $event.target.checked)" v-permission="{ page: 'platform.designer', action: 'edit' }" />显示组件</label>
           </div>
-          <nav class="inspector-tabs">
+          <nav v-sliding-pill class="inspector-tabs">
             <button v-for="tab in inspectorTabs" :key="tab.id" type="button" :class="{ active: inspectorTab === tab.id }" @click="inspectorTab = tab.id">{{ tab.label }}</button>
           </nav>
 
@@ -3945,7 +3946,7 @@ onBeforeUnmount(() => {
             <div><span>视角配置 · {{ viewModeLabel }}</span><strong>{{ currentView.name }}</strong><small>{{ currentView.id }}</small></div>
             <button v-if="!currentViewIsMapSurface" type="button" @click="setDefaultView">{{ documentModel.scene.defaultViewId === currentView.id ? '默认视角' : '设为默认' }}</button>
           </div>
-          <nav class="inspector-tabs view-inspector-tabs">
+          <nav v-sliding-pill class="inspector-tabs view-inspector-tabs">
             <button v-for="tab in [{id:'camera',label:'镜头'},{id:'components',label:'组件状态'},{id:'flow',label:'层级关系'}]" :key="tab.id" type="button" :class="{ active: viewInspectorTab === tab.id }" @click="viewInspectorTab = tab.id">{{ tab.label }}</button>
           </nav>
           <div class="inspector-body">

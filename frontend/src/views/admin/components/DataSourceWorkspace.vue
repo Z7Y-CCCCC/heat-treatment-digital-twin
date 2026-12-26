@@ -5,6 +5,7 @@ import DataSourceConnectionForm from './DataSourceConnectionForm.vue'
 import DataSourcePreview from './DataSourcePreview.vue'
 import DataSetWorkspace from './DataSetWorkspace.vue'
 import { DATA_SOURCE_CATALOG, SOURCE_GROUPS, capabilityLabel, filterSources, sourceCatalogEntry, sourceEndpoint, sourceStatus, sourceConnectionSummary } from '../utils/dataSourceCatalog.js'
+import { vSlidingPill } from '../../../directives/slidingPill.js'
 const props = defineProps({
     connections: { type: Array, default: () => [] }, draft: { type: Object, required: true },
     health: { type: Object, default: () => ({}) }, busy: Boolean, dirty: Boolean,
@@ -101,7 +102,7 @@ async function tabKeys(event, index) {
 <template>
     <div class="source-workspace">
         <header class="workspace-heading">
-            <nav v-if="mode==='all'" class="workspace-tabs" aria-label="数据接入分类"><button type="button" :class="{active:workspaceTab==='connections'}" :aria-pressed="workspaceTab==='connections'" @click="switchWorkspace('connections')"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M3 10h18M7 14h3M14 14h3"/></svg>连接<span>{{sources.length}}</span></button><button type="button" :class="{active:workspaceTab==='datasets'}" :aria-pressed="workspaceTab==='datasets'" @click="switchWorkspace('datasets')"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M4 10h16M10 10v10"/></svg>数据表</button></nav>
+            <nav v-if="mode==='all'" v-sliding-pill class="workspace-tabs" aria-label="数据接入分类"><button type="button" :class="{active:workspaceTab==='connections'}" :aria-pressed="workspaceTab==='connections'" @click="switchWorkspace('connections')"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="M3 10h18M7 14h3M14 14h3"/></svg>连接<span>{{sources.length}}</span></button><button type="button" :class="{active:workspaceTab==='datasets'}" :aria-pressed="workspaceTab==='datasets'" @click="switchWorkspace('datasets')"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M4 10h16M10 10v10"/></svg>数据表</button></nav>
             <div v-else class="standalone-heading"><strong>{{mode==='datasets'?'外部数据表':'外部数据源'}}</strong><small>{{mode==='datasets'?'整理中文字段、单位与对象映射，设计器直接选用':'先连接数据，再将需要的字段整理成数据表'}}</small></div>
             <button v-if="workspaceTab==='connections'" type="button" class="btn btn-primary btn-sm" :disabled="!canEdit || working" @click="openPicker">＋ 新建数据源</button>
             <button v-else type="button" class="btn btn-primary btn-sm" :disabled="!canEdit || working" @click="datasetEditor?.create()">＋ 新建数据表</button>

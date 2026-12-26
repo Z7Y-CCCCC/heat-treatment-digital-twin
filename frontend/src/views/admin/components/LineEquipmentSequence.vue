@@ -3,6 +3,7 @@ import {computed,nextTick,ref,watch,onUnmounted,onActivated,onDeactivated} from 
 import {LineSimulationScene} from '../../../three/LineSimulationScene.js'
 import {simulationLineMembers,simulationCapabilities,defaultSimulationSelection,buildLineSimulation,sampleLineSimulation,parseSimulationConfig} from '../../../three/lineSimulation.js'
 import {assertLineMovementUnits} from '../../../../../shared/lineRailSpacing.mjs'
+import { vSlidingPill } from '../../../directives/slidingPill.js'
 const props=defineProps({models:{type:Array,default:()=>[]},lines:{type:Array,default:()=>[]},devices:{type:Array,default:()=>[]},workshops:{type:Array,default:()=>[]}})
 const lineId=ref(''),selectedIds=ref([]),query=ref(''),equipmentPage=ref(0),stepPage=ref(0),panel=ref('setup'),arrangement=ref('scheme'),includeProcess=ref(true)
 const transferTolerances=ref({heightToleranceMeters:.01,lateralToleranceMeters:.01,angleToleranceDegrees:2})
@@ -81,7 +82,7 @@ onUnmounted(()=>{disposed=true;invalidate()});onDeactivated(()=>{playing.value=f
   <aside class="controls">
    <header><h3>产线设备联动</h3><span>模拟演示</span></header>
    <label class="field">选择产线<select v-model="lineId" aria-label="选择联动产线"><option v-if="!lines.length" value="">暂无可用产线</option><option v-for="line in lines" :key="line.id" :value="String(line.id)">{{ workshops.find(w=>w.id===line.workshop_id)?.name||'' }} · {{ line.name||line.id }}</option></select></label>
-   <nav class="tabs" aria-label="产线联动配置"><button type="button" :aria-pressed="panel==='setup'" @click="panel='setup'">设备选择 · {{ selected.length }}</button><button type="button" :aria-pressed="panel==='steps'" :disabled="!plan" @click="panel='steps'">联动工步</button></nav>
+   <nav v-sliding-pill class="tabs" aria-label="产线联动配置"><button type="button" :aria-pressed="panel==='setup'" @click="panel='setup'">设备选择 · {{ selected.length }}</button><button type="button" :aria-pressed="panel==='steps'" :disabled="!plan" @click="panel='steps'">联动工步</button></nav>
    <div class="control-body"><template v-if="panel==='setup'">
     <div class="selection-tools"><input v-model="query" placeholder="搜索产线设备" aria-label="搜索联动设备"><button type="button" @click="selectedIds=members.map(d=>d.id)">全选</button><button type="button" @click="selectedIds=[]">清空</button></div>
     <p v-if="!members.length" class="hint" role="status">本产线暂无设备。请先在设备管理中将设备分配到该产线。</p>
@@ -115,7 +116,7 @@ onUnmounted(()=>{disposed=true;invalidate()});onDeactivated(()=>{playing.value=f
   </aside>
   <div class="preview"><header><div><strong>{{ lineName }} · {{ selected.length }} 台设备</strong><small>{{ plan?.cart?'料车定位 → 开门送料 → 设备部件动作 → 取料转运':'自选产线设备 · 动作模拟' }}</small></div><div class="preview-tools"><label><input v-model="cutaway" type="checkbox" @change="runtime?.setCutaway(cutaway)">内部透视</label><button type="button" :disabled="!ready" @click="focusDevice(frame.step.deviceId)">当前设备</button><button type="button" :disabled="!ready" @click="fullView">完整视图</button></div></header>
    <div class="view-navigation" aria-label="产线视角导航">
-    <div class="view-modes" role="group" aria-label="鼠标拖动方式"><button type="button" :aria-pressed="navigationMode==='rotate'" @click="navigationMode='rotate'">旋转查看</button><button type="button" :aria-pressed="navigationMode==='pan'" @click="navigationMode='pan'">平移浏览</button></div>
+    <div v-sliding-pill class="view-modes" role="group" aria-label="鼠标拖动方式"><button type="button" :aria-pressed="navigationMode==='rotate'" @click="navigationMode='rotate'">旋转查看</button><button type="button" :aria-pressed="navigationMode==='pan'" @click="navigationMode='pan'">平移浏览</button></div>
     <label class="device-location">定位设备<select v-model="viewDeviceId" :disabled="!ready" aria-label="定位查看设备" @change="focusDevice(viewDeviceId)"><option value="">选择要查看的设备</option><option v-for="device in plan?.rows||[]" :key="device.id" :value="device.id">{{ device.name||device.id }}</option></select></label>
     <span class="navigation-hint">{{ navigationMode==='pan'?'左键拖动平移':'左键拖动旋转' }} · 右键拖动平移 · 滚轮缩放</span>
    </div>

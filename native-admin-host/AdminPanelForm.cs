@@ -424,6 +424,12 @@ internal sealed partial class AdminPanelForm : Form
                     _ = HandleServiceConnectionActionAsync(root.Clone());
                 return;
             }
+            if (type == "collector_plugin_install_action")
+            {
+                if (ServiceConnectionPolicy.IsAdminSource(args.Source, _options.Url))
+                    _ = HandleCollectorPluginInstallActionAsync(root.Clone());
+                return;
+            }
             if (type == "loading_appearance_changed")
             {
                 _ = RefreshWindowThemeAsync();

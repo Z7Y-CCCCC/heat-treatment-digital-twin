@@ -3,6 +3,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { ADMIN_READING_KEY, readTextSize, saveTextSize } from '../../../runtime/adminReadingPreferences.js'
 import { canAdminPage } from '../../../runtime/adminSession.js'
 import { loadingAppearance, applyLoadingAppearance, readLoadingAppearance, patchLoadingAppearance } from '../../../runtime/loadingAppearanceState.js'
+import { vSlidingPill } from '../../../directives/slidingPill.js'
 const panel = ref(null), trigger = ref(null), open = ref(false), textSize = ref(readTextSize(localStorage))
 const position = ref({ top: '0px', left: '0px', maxHeight: '400px' })
 const themeBusy = ref(false), themeReading = ref(false), notice = ref(''), failed = ref(false)
@@ -78,7 +79,7 @@ onUnmounted(() => {
       <div class="appearance-heading"><strong>外观设置</strong><button type="button" aria-label="关闭外观设置" @click="close(true)">×</button></div>
       <section class="appearance-theme-section" aria-label="主题配色">
         <header><strong>主题配色</strong><small v-if="themeBusy">保存中…</small></header>
-        <div class="appearance-theme-options">
+        <div v-sliding-pill class="appearance-theme-options">
           <button v-for="theme in [{id:'light',name:'蓝白'},{id:'dark',name:'深色'}]" :key="theme.id" type="button" :aria-pressed="loadingAppearance.theme===theme.id" :disabled="themeReading || !canEditTheme" :aria-disabled="themeBusy || themeReading || !canEditTheme" :title="canEditTheme ? '' : '没有加载画面编辑权限'" @click="changeTheme(theme.id)"><i :class="`theme-${theme.id}`"></i>{{ theme.name }}</button>
         </div>
         <p v-if="notice" :class="['appearance-notice',{failed}]" :role="failed?'alert':'status'">{{ notice }}</p>

@@ -70,6 +70,12 @@ let lockPromise = null
 let pollTimer = null
 let activityHandler = null
 let displayBootstrapPromise = null
+let sessionTransitionDepth = 0
+
+export function setAdminSessionTransition(active) {
+    if (active) sessionTransitionDepth += 1
+    else sessionTransitionDepth = Math.max(0, sessionTransitionDepth - 1)
+}
 
 function permissionsForRole(role) {
     const administrator = role === 'owner'
@@ -175,7 +181,7 @@ async function authRequest(path, { method = 'GET', body } = {}, csrf = csrfToken
         try { data = await response.json() }
         catch { throw Object.assign(new Error('后台安全服务响应异常，请稍后重试'), { code: 'ADMIN_SERVICE_UNAVAILABLE', status: response.status }) }
         if (!data || typeof data !== 'object' || Array.isArray(data)) throw Object.assign(new Error('后台安全服务响应异常，请稍后重试'), { code: 'ADMIN_SERVICE_UNAVAILABLE', status: response.status })
-        if (!response.ok && data.code === 'ADMIN_AUTH_REQUIRED' && requestGeneration === generation) {
+        if (sessionTransitionDepth === 0 && !response.ok && data.code === 'ADMIN_AUTH_REQUIRED' && requestGeneration === generation) {
             if (adminSession.displayAuthenticated) void refreshAdminSession()
             else clearSession('后台会话已失效，请重新输入密码')
         }
@@ -186,7 +192,7 @@ async function authRequest(path, { method = 'GET', body } = {}, csrf = csrfToken
         })
         return data
     } catch (error) {
-        if (requestGeneration === generation && (error.name === 'AbortError' || error instanceof TypeError || error.status >= 500 || error.code === 'ADMIN_SERVICE_UNAVAILABLE')) {
+        if (sessionTransitionDepth === 0 && requestGeneration === generation && (error.name === 'AbortError' || error instanceof TypeError || error.status >= 500 || error.code === 'ADMIN_SERVICE_UNAVAILABLE')) {
             adminSession.serviceUnavailable = true
         }
         if (error.name === 'AbortError' || error instanceof TypeError) {
@@ -236,7 +242,8 @@ async function performPendingLock() {
     }
 }
 
-export async function refreshAdminSession() {
+export async function refreshAdminSession({ force = false } = {}) {
+    if (sessionTransitionDepth > 0 && !force) return null
     if (refreshPromise) return refreshPromise
     const expectedGeneration = generation
     refreshPromise = (async () => {
@@ -373,6 +380,22 @@ export async function issueNativeSessionTicket() {
     return data.ticket
 }
 
+export async function createAdminSessionHandoffTicket() {
+    if (!adminSession.authenticated) return ''
+    const data = await authRequest('/handoff-ticket', { method: 'POST', body: {} })
+    return typeof data?.handoffToken === 'string' ? data.handoffToken : ''
+}
+
+export async function exchangeAdminSessionHandoffTicket(handoffToken) {
+    if (!handoffToken || typeof handoffToken !== 'string') return null
+    const expectedGeneration = ++generation
+    const data = await authRequest('/handoff-exchange', { method: 'POST', body: { handoffToken } }, '')
+    applySession(data, expectedGeneration)
+    lastTouchAt = Date.now()
+    broadcast('changed')
+    return data
+}
+
 export async function bootstrapDisplayAccess() {
     if (!displayBootstrapPromise) displayBootstrapPromise = (async () => {
         let data
@@ -414,7 +437,7 @@ export async function adminFetch(input, options = {}) {
     if (!['GET', 'HEAD', 'OPTIONS'].includes(method) && csrfToken) headers.set('X-CSRF-Token', csrfToken)
     const expectedGeneration = generation
     const response = await window.fetch(input, { ...options, headers, credentials: 'include' })
-    if (response.status === 401) {
+    if (response.status === 401 && sessionTransitionDepth === 0) {
         const data = await response.clone().json().catch(() => ({}))
         if (data.code === 'ADMIN_AUTH_REQUIRED' && generation === expectedGeneration) {
             if (adminSession.displayAuthenticated) void refreshAdminSession()
@@ -433,7 +456,7 @@ function workspaceIsVisible() {
 
 async function touchSession() {
     touchTimer = null
-    if (!adminSession.authenticated || pendingLock || !workspaceIsVisible()) return
+    if (sessionTransitionDepth > 0 || !adminSession.authenticated || pendingLock || !workspaceIsVisible()) return
     const expectedGeneration = generation
     lastTouchAt = Date.now()
     try {
@@ -491,6 +514,7 @@ export function startAdminSessionTracking() {
     window.addEventListener('focus', handleWindowFocus)
     document.addEventListener('visibilitychange', handleVisibilityChange)
     pollTimer = window.setInterval(() => {
+        if (sessionTransitionDepth > 0) return
         const now = Date.now()
         if ((adminSession.authenticated || adminSession.displayAuthenticated || pendingLock || adminSession.serviceUnavailable)
             && (now - lastPollAt >= 10000 || (adminSession.authenticated && now >= adminSession.expiresAt))) {
@@ -502,10 +526,12 @@ export function startAdminSessionTracking() {
 }
 
 function handleWindowFocus() {
+    if (sessionTransitionDepth > 0) return
     refreshAdminSession()
 }
 
 function handleVisibilityChange() {
+    if (sessionTransitionDepth > 0) return
     if (document.visibilityState === 'visible') refreshAdminSession()
 }
 

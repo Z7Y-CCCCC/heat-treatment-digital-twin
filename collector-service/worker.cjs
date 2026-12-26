@@ -123,7 +123,6 @@ async function main() {
             LICENSE_FILE: path.join(dataDir, 'license.json'),
             LICENSE_PUBLIC_KEY_FILE: path.join(resources, 'licensing', 'license-public-key.pem'),
             LICENSE_MACHINE_STATE_FILE: path.join(root, 'machine-identity.json'),
-            FFMPEG_PATH: path.join(resources, 'ffmpeg', 'ffmpeg.exe'),
             SQLITE_RECOVERY_TEMPLATE: template, SQLITE_UPGRADE_TEMPLATE: template,
             ...(managedMysql ? { MYSQLDUMP_PATH: path.join(resources, 'mysql', 'bin', 'mysqldump.exe'),
                 MYSQL_CLIENT_PATH: path.join(resources, 'mysql', 'bin', 'mysql.exe') } : {}) }

@@ -4,6 +4,7 @@ import { adminApi } from '../../../config/factoryConfig.js'
 import { DATA_CENTER_SECTIONS, dataCenterSourceLabel, isAutoSyncedDataCenterTable, dataCenterQuality, dataCenterPreview, dataCenterObjectLabel, filterDataCenterItems } from '../utils/dataCenterCatalog.js'
 import { firstDataCenterSample } from '../utils/dataCenterFieldSamples.js'
 import { dataBrowserErrorMessage, fullRecordTime, recordTime } from '../utils/dataTableBrowser.js'
+import { vSlidingPill } from '../../../directives/slidingPill.js'
 const DataTableBrowser = defineAsyncComponent(() => import('./DataTableBrowser.vue'))
 
 const props = defineProps({
@@ -267,7 +268,7 @@ defineExpose({ load, canLeave, isBusy: workspaceBusy, savePending, discardPendin
             </button>
           </div>
           <section v-if="selectedTable" class="fields-section" aria-label="数据表字段">
-            <header><div><h4>{{selectedTable.name}}</h4><p>{{tableView==='fields' ? '字段目录整理名称与分类；右侧切换数据浏览，查看实际记录。' : '按对象和数据项查看实际记录，不修改原始数据或组件绑定。'}}</p></div><div class="table-view-switch" role="group" aria-label="数据表查看方式"><button type="button" :aria-pressed="tableView==='fields'" :class="{active:tableView==='fields'}" :disabled="workspaceBusy || loading" @click="changeTableView('fields')">字段目录</button><button type="button" :aria-pressed="tableView==='records'" :class="{active:tableView==='records'}" :disabled="workspaceBusy || loading" @click="changeTableView('records')">数据浏览</button></div></header>
+            <header><div><h4>{{selectedTable.name}}</h4><p>{{tableView==='fields' ? '字段目录整理名称与分类；右侧切换数据浏览，查看实际记录。' : '按对象和数据项查看实际记录，不修改原始数据或组件绑定。'}}</p></div><div v-sliding-pill="{ bg: '#2b5db6', shadow: '0 2px 6px rgba(43,93,182,.22)', radius: '5px' }" class="table-view-switch" role="group" aria-label="数据表查看方式"><button type="button" :aria-pressed="tableView==='fields'" :class="{active:tableView==='fields'}" :disabled="workspaceBusy || loading" @click="changeTableView('fields')">字段目录</button><button type="button" :aria-pressed="tableView==='records'" :class="{active:tableView==='records'}" :disabled="workspaceBusy || loading" @click="changeTableView('records')">数据浏览</button></div></header>
             <template v-if="tableView==='fields'">
             <p v-if="selectedTable.sourceType==='dataset'" class="field-sample-note" role="status">{{sampleLoading?'正在读取实际核对样本…':sampleHint || '尚未读取核对样本'}}<span v-if="sampleReadAt" :title="fullRecordTime(sampleReadAt)">本次读取 {{recordTime(sampleReadAt)}}</span></p>
             <div class="fields-scroll"><table class="fields-table"><thead><tr><th>数据项</th><th>用途分类</th><th>适用对象</th><th>预览值</th><th>读取状态</th><th v-if="canEdit" class="field-operation">整理</th></tr></thead>

@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { adminApi } from '../../../config/factoryConfig.js'
 import { dataCenterQuality } from '../utils/dataCenterCatalog.js'
 import { browserRequest, dataBrowserErrorMessage, fullRecordTime, localDateInput, numericHistoryTrend, recordTime, recordValue, recordValueTitle, validateHistoryRange } from '../utils/dataTableBrowser.js'
+import { vSlidingPill } from '../../../directives/slidingPill.js'
 
 const props = defineProps({ factoryId: String, table: Object, devices: { type: Array, default: () => [] } })
 const records = ref([]), fields = ref([]), parts = ref([]), capabilities = ref({ history: false, deviceRequired: false, partRequired: false, searchSupportsValue: false })
@@ -86,7 +87,7 @@ defineExpose({ load, isBusy: loading })
 <template>
   <section class="data-browser" data-testid="data-table-browser" aria-label="数据表实际记录浏览" :aria-busy="loading">
     <div class="browser-toolbar">
-      <div class="browser-modes" aria-label="数据记录类型"><button type="button" :class="{active:mode==='current'}" :aria-pressed="mode==='current'" :disabled="loading" @click="changeMode('current')">当前数据</button><button v-if="capabilities.history" type="button" :class="{active:mode==='history'}" :aria-pressed="mode==='history'" :disabled="loading" @click="changeMode('history')">历史记录</button></div>
+      <div v-sliding-pill class="browser-modes" aria-label="数据记录类型"><button type="button" :class="{active:mode==='current'}" :aria-pressed="mode==='current'" :disabled="loading" @click="changeMode('current')">当前数据</button><button v-if="capabilities.history" type="button" :class="{active:mode==='history'}" :aria-pressed="mode==='history'" :disabled="loading" @click="changeMode('history')">历史记录</button></div>
       <div class="browser-refresh"><label v-if="mode==='current'" class="auto-refresh"><input v-model="autoRefresh" type="checkbox" aria-label="自动刷新当前数据" />每 5 秒刷新</label><button type="button" class="browser-button" :disabled="loading" @click="refresh"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0-1 7M20 4v6h-6"/></svg>{{loading?'读取中…':'刷新数据'}}</button></div>
     </div>
     <p class="browser-description">{{mode==='history'?'按来源记录时间筛选实际返回的数据，不生成采样值。':'这里显示实际对象的数据，不是字段配置中的单个预览样本。'}}<span v-if="readAt" :title="fullRecordTime(readAt)">本次读取 {{recordTime(readAt)}}</span></p>
