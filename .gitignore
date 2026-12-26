@@ -8,6 +8,7 @@ desktop/node_modules/
 desktop/dist/
 desktop/resources/
 desktop/.cache/
+desktop-launcher-rs/target/
 安装包/
 backend/data/
 backend/uploads/
