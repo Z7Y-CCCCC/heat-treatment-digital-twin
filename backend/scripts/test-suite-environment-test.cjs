@@ -16,7 +16,7 @@ test('suite children remove inherited production inputs and get separate owned m
         SQLITE_FILE: 'PRODUCTION_SQLITE', APP_DATA_DIR: 'PRODUCTION_DATA', APP_USER_DATA_DIR: 'PRODUCTION_PROFILE',
         APP_RUNTIME_OWNER: 'windows-service', TEST_BASE_URL: 'PRODUCTION_URL', NODE_PATH: 'fixture-node-modules', PATH: 'fixture-path' });
     const first = createSuiteTestEnvironment(directory, 'first-test.cjs', inherited);
-    const second = createSuiteTestEnvironment(directory, 'second-test.cjs', inherited);
+    const second = createSuiteTestEnvironment(directory, 'second-test.mjs', inherited);
     assert.equal(requireTestPath(first.LICENSE_MACHINE_STATE_FILE), first.LICENSE_MACHINE_STATE_FILE);
     assert.equal(requireTestPath(first.ProgramData), first.ProgramData);
     assert.notEqual(first.LICENSE_MACHINE_STATE_FILE, second.LICENSE_MACHINE_STATE_FILE);
