@@ -5408,12 +5408,16 @@ function savePointsPage() {
             </nav>
             <button
                 class="nav-collapse-btn"
+                :class="{ 'is-collapsed': isAdminNavCollapsed }"
                 type="button"
+                :aria-expanded="!isAdminNavCollapsed"
                 :title="isAdminNavCollapsed ? '展开导航' : '收起导航'"
                 :aria-label="isAdminNavCollapsed ? '展开导航' : '收起导航'"
                 @click="toggleAdminNavCollapsed"
             >
-                <span class="nav-collapse-icon">{{ isAdminNavCollapsed ? '›' : '‹' }}</span>
+                <span class="nav-collapse-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24"><path d="m14 6-6 6 6 6" /></svg>
+                </span>
             </button>
 
             <!-- 右侧内容区 -->
@@ -8006,12 +8010,17 @@ function savePointsPage() {
 }
 
 .admin-nav {
-    width: var(--admin-nav-width); flex: 0 0 var(--admin-nav-width); background: rgba(245, 245, 247, 0.6);
-    border-right: 1px solid rgba(0, 0, 0, 0.08);
+    width: var(--admin-nav-width); flex: 0 0 var(--admin-nav-width); background: #f8fafd;
+    border-right: 1px solid #e1e7f0;
     padding: 18px 12px 24px; overflow-y: auto; overflow-x: hidden;
+    scrollbar-width: thin; scrollbar-color: #cfdbe9 transparent;
     display: flex; flex-direction: column; gap: 4px;
-    transition: width 0.22s ease, padding 0.22s ease;
+    transition: width 0.24s cubic-bezier(0.22, 1, 0.36, 1), flex-basis 0.24s cubic-bezier(0.22, 1, 0.36, 1), padding 0.24s cubic-bezier(0.22, 1, 0.36, 1);
 }
+.admin-nav::-webkit-scrollbar { width: 6px; }
+.admin-nav::-webkit-scrollbar-track { background: transparent; }
+.admin-nav::-webkit-scrollbar-thumb { background: #cfdbe9; border-radius: 999px; border: 1px solid transparent; background-clip: content-box; }
+.admin-nav::-webkit-scrollbar-thumb:hover { background: #93b4de; background-clip: content-box; }
 .nav-item {
     appearance: none;
     border: 0;
@@ -8038,25 +8047,17 @@ function savePointsPage() {
     transition: opacity var(--ui-motion-fast) var(--ui-ease), transform var(--ui-motion-fast) var(--ui-ease);
 }
 .nav-collapse-btn {
-    appearance: none;
-    position: absolute;
-    left: calc(var(--admin-nav-width) - 18px);
-    top: 50%;
-    z-index: 30;
-    width: 36px;
-    height: 44px;
-    padding: 0;
-    transform: translateY(-50%);
-    justify-content: center;
-    display: flex;
-    align-items: center;
-    color: #6e6e73;
-    background: rgba(255, 255, 255, 0.72);
-    border: 1px solid rgba(0, 0, 0, 0.06);
-    border-radius: 9px;
-    cursor: pointer;
-    transition: left 0.22s ease, background 0.2s ease, color 0.2s ease;
+    appearance: none; position: absolute; left: calc(var(--admin-nav-width) - 1px); top: 50%; z-index: 30;
+    width: 20px; height: 56px; padding: 0; transform: translateY(-50%);
+    display: flex; align-items: center; justify-content: center;
+    color: #5b6d85; background: linear-gradient(180deg, #ffffff 0%, #f5f9ff 100%);
+    border: 1px solid #dce5f0; border-left: 0; border-radius: 0 11px 11px 0;
+    box-shadow: 3px 0 12px rgba(27, 47, 79, 0.06), 0 1px 3px rgba(27, 47, 79, 0.04); cursor: pointer;
+    transition: left 0.24s cubic-bezier(0.22, 1, 0.36, 1), width 0.18s cubic-bezier(0.22, 1, 0.36, 1), background 0.18s ease, border-color 0.18s ease, color 0.18s ease, box-shadow 0.18s ease;
 }
+.nav-collapse-btn:hover { width: 24px; color: #2563eb; border-color: #a9c6ee; background: linear-gradient(180deg, #ffffff 0%, #edf4ff 100%); box-shadow: 4px 0 16px rgba(37, 99, 235, 0.14), 0 2px 6px rgba(27, 47, 79, 0.06); }
+.nav-collapse-btn:active { width: 22px; background: #e6f0ff; }
+.nav-collapse-btn:focus-visible { outline: 2px solid #83adf5; outline-offset: 2px; }
 .nav-group {
     display: flex;
     flex-direction: column;
@@ -8099,7 +8100,6 @@ function savePointsPage() {
     padding-bottom: 8px;
     font-size: calc(13px * var(--admin-font-scale, 1));
 }
-.nav-collapse-btn:hover,
 .nav-item:hover { color: #1d1d1f; background: rgba(255, 255, 255, .74); box-shadow: 0 5px 16px rgba(15, 23, 42, .07); }
 .nav-item:hover { transform: translateX(2px); }
 .nav-item.active {
@@ -8128,9 +8128,8 @@ function savePointsPage() {
     stroke-linecap: round;
     stroke-linejoin: round;
 }
-.nav-collapse-icon {
-    font-size: calc(22px * var(--admin-font-scale, 1));
-}
+.nav-collapse-icon svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1); }
+.nav-collapse-btn.is-collapsed .nav-collapse-icon svg { transform: rotate(180deg); }
 .nav-label {
     min-width: 0;
     overflow: hidden;
@@ -8151,16 +8150,10 @@ function savePointsPage() {
     padding: 10px;
     width: 44px;
 }
-.admin-container.nav-collapsed .nav-collapse-btn {
-    left: calc(var(--admin-nav-width) - 18px);
-}
 .admin-container.nav-collapsed .nav-group,
 .admin-container.nav-collapsed .nav-submenu {
     align-items: center;
     padding-left: 0;
-}
-.admin-container.nav-collapsed .nav-collapse-btn {
-    height: 44px;
 }
 .admin-container.nav-collapsed .nav-label,
 .admin-container.nav-collapsed .nav-chevron {

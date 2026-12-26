@@ -1286,13 +1286,14 @@
         display: none;
     }
     .admin-container.line-planner-active .nav-collapse-btn {
-        left: 50px;
+        left: calc(var(--admin-nav-width) - 1px);
     }
 }
 
 @media (prefers-reduced-motion: reduce) {
     .nav-item,
     .nav-collapse-btn,
+    .nav-collapse-icon svg,
     .nav-chevron,
     .nav-submenu-enter-active,
     .nav-submenu-leave-active,

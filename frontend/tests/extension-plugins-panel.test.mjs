@@ -187,6 +187,7 @@ test('AdminPanel wires ExtensionPluginsPanel, hides redundant engine banner, and
   assert.match(panel, /class="motion-workspace-modes" v-sliding-pill/)
   assert.match(panel, /<UnsavedChangesBar/)
   assert.match(panel, /<DataCenterCollectorStrip/)
+  assert.match(panel, /class="nav-collapse-btn"[\s\S]*:aria-expanded="!isAdminNavCollapsed"[\s\S]*<svg viewBox="0 0 24 24"><path d="m14 6-6 6 6 6" \/><\/svg>/)
 })
 
 test('designerWorkspaceMode normalizes and persists standard/advanced tiers safely', async () => {
