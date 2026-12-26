@@ -18,7 +18,7 @@ const { spawn } = require('node:child_process');
 
 const { MysqlRuntime } = require('./mysqlRuntime.cjs');
 const { startDisplayGateway } = require('./displayGateway.cjs');
-const { createRotatingLogWriter } = require('./logManager.cjs');
+const { createRotatingLogWriter, cleanupLogArchives } = require('./logManager.cjs');
 const { hasProcessExited, terminateProcessTree } = require('./processLifecycle.cjs');
 const { deploymentFile, resolveDeployment, saveDeployment } = require('./deployment.cjs');
 const { resolveCollectorStartupPolicy } = require('./collectorStartupPolicy.cjs');
@@ -143,6 +143,12 @@ let screenCastPluginManager = null;
 let extensionPluginsController = null;
 let collectorInstallInProgress = false;
 let hasShownTrayBalloon = false;
+let backendRestartTimer = null;
+let backendRestartAttempt = 0;
+let backendRestartInProgress = false;
+let autoStartSyncTimer = null;
+let appliedAutoStart = null;
+let logCleanupTimer = null;
 
 function nativeClientDirectory() {
     const directory = isPackaged
@@ -293,12 +299,88 @@ async function startBackend(port, writable) {
     backendProcess = child;
     child.stdout.pipe(outLog, { end: false });
     child.stderr.pipe(errLog, { end: false });
-    child.once('exit', () => {
-        if (backendProcess === child) backendProcess = null;
+    child.once('exit', (code, signal) => {
+        const wasCurrent = backendProcess === child;
+        if (wasCurrent) backendProcess = null;
         outLog.end();
         errLog.end();
+        if (wasCurrent) sendNativeHostCommand('restore_cast').catch(() => {});
+        if (wasCurrent && !isQuitting && !collectorInstallInProgress && !backendRestartInProgress) {
+            scheduleBackendRestart(writable, port, `代码 ${code ?? 'null'}，信号 ${signal || 'none'}`);
+        }
     });
     return child;
+}
+
+function clearBackendRestartTimer() {
+    if (backendRestartTimer) { clearTimeout(backendRestartTimer); backendRestartTimer = null; }
+}
+
+function scheduleBackendRestart(writable, port, reason) {
+    if (isQuitting || collectorInstallInProgress || backendRestartInProgress || deployment.mode === 'client') return;
+    clearBackendRestartTimer();
+    const backoffMs = Math.min(30000, 2000 * Math.pow(2, Math.min(backendRestartAttempt, 4)));
+    backendRestartAttempt += 1;
+    emitHost({ type: 'tray_state', dashboard_ready: false, mode: `恢复中(${backendRestartAttempt})` });
+    backendRestartTimer = setTimeout(async () => {
+        backendRestartTimer = null;
+        if (isQuitting || collectorInstallInProgress || deployment.mode === 'client') return;
+        backendRestartInProgress = true;
+        try {
+            const restarted = await startBackend(port, writable);
+            await waitForHealth(`http://127.0.0.1:${port}/api/health`, 45000, restarted);
+            if (displayGateway?.setBackendOrigin) displayGateway.setBackendOrigin(`http://127.0.0.1:${port}`);
+            backendRestartAttempt = 0;
+            emitHost({ type: 'tray_state', dashboard_ready: true, mode: '展示模式' });
+        } catch (err) {
+            backendRestartInProgress = false;
+            scheduleBackendRestart(writable, port, err?.message || reason);
+            return;
+        }
+        backendRestartInProgress = false;
+    }, backoffMs);
+}
+
+async function syncAutoStartOnce() {
+    if (!isPackaged || isQuitting || !backendPort || !backendAdminToken) return;
+    try {
+        const res = await new Promise((resolve, reject) => {
+            const req = http.get({
+                hostname: '127.0.0.1',
+                port: backendPort,
+                path: '/api/system/runtime',
+                timeout: 3000,
+                headers: { 'x-admin-token': backendAdminToken }
+            }, response => {
+                let body = '';
+                response.setEncoding('utf8');
+                response.on('data', chunk => { body += chunk; });
+                response.on('end', () => {
+                    try { resolve(JSON.parse(body)); } catch { resolve(null); }
+                });
+            });
+            req.on('error', reject);
+            req.on('timeout', () => req.destroy(new Error('timeout')));
+        });
+        const enabled = res?.auto_start_enabled;
+        if (typeof enabled === 'boolean' && enabled !== appliedAutoStart) {
+            appliedAutoStart = enabled;
+            emitHost({ type: 'set_auto_start', enabled });
+        }
+    } catch { /* ignore transient backend errors */ }
+}
+
+function startBackgroundMaintenance(logsDir) {
+    if (logCleanupTimer) clearInterval(logCleanupTimer);
+    void cleanupLogArchives(logsDir).catch(() => {});
+    logCleanupTimer = setInterval(() => void cleanupLogArchives(logsDir).catch(() => {}), 6 * 60 * 60 * 1000);
+    logCleanupTimer.unref?.();
+    if (isPackaged) {
+        if (autoStartSyncTimer) clearInterval(autoStartSyncTimer);
+        void syncAutoStartOnce();
+        autoStartSyncTimer = setInterval(() => void syncAutoStartOnce(), 30000);
+        autoStartSyncTimer.unref?.();
+    }
 }
 
 async function stopBackend() {
@@ -398,9 +480,11 @@ async function startDesktopControlServer() {
                     resourcesPath: resourcesDir,
                     userDataDir
                 }),
-                getCollectorManager: ensureCollectorInstallManager,
-                getScreenCastManager: ensureScreenCastPluginManager,
-                openDirectory: dirPath => emitHost({ type: 'open_path', path: dirPath })
+                getDeploymentMode: () => deployment.mode,
+                ensureCollectorManager: ensureCollectorInstallManager,
+                ensureScreenCastManager: ensureScreenCastPluginManager,
+                openPluginsFolder: dirPath => emitHost({ type: 'open_path', path: dirPath }),
+                isQuitting: () => isQuitting
             });
         }
         return extensionPluginsController;
@@ -420,7 +504,7 @@ async function startDesktopControlServer() {
             return;
         }
         if (pathname.startsWith('/extension-plugins/')) {
-            if (ensureExtensionPluginsController()(request, response, pathname)) return;
+            if (ensureExtensionPluginsController().handleRequest(request, response, pathname)) return;
         }
         if (request.method === 'POST' && pathname === '/open-admin') {
             response.writeHead(202, { 'content-type': 'application/json; charset=utf-8' });
@@ -525,6 +609,9 @@ async function startNativeClient(origin, writable) {
 async function shutdownAll(reason = 'quit') {
     if (isQuitting) return;
     isQuitting = true;
+    clearBackendRestartTimer();
+    if (autoStartSyncTimer) { clearInterval(autoStartSyncTimer); autoStartSyncTimer = null; }
+    if (logCleanupTimer) { clearInterval(logCleanupTimer); logCleanupTimer = null; }
     try {
         if (nativeProcess && !hasProcessExited(nativeProcess)) {
             await terminateProcessTree(nativeProcess, { timeoutMs: 3000 }).catch(() => {});
@@ -551,6 +638,7 @@ function attachHostCommandReader() {
             if (msg.action === 'show_dashboard') launchNativeAdminHost(false);
             else if (msg.action === 'show_admin') launchNativeAdminHost(true);
             else if (msg.action === 'open_logs') emitHost({ type: 'open_path', path: writablePaths?.logsDir || path.join(userDataDir, 'logs') });
+            else if (msg.action === 'retry_startup') void bootstrapApplication();
             else if (msg.action === 'restart_unity' && applicationOrigin && writablePaths) {
                 const prev = nativeProcess;
                 nativeProcess = null;
@@ -562,8 +650,7 @@ function attachHostCommandReader() {
     process.stdin.on('end', () => void shutdownAll('stdin_closed'));
 }
 
-async function main() {
-    attachHostCommandReader();
+async function bootstrapApplication() {
     try {
         emitProgress('init', 12, '正在准备运行环境', '读取本机部署配置与插件状态');
         const loadedDeployment = resolveDeployment(userDataDir, { packaged: isPackaged });
@@ -577,6 +664,7 @@ async function main() {
 
         await startDesktopControlServer();
         writablePaths = await initializeWritableData();
+        startBackgroundMaintenance(writablePaths.logsDir);
 
         let upstreamOrigin = '';
         if (deployment.mode === 'client' && deployment.backendOrigin) {
@@ -602,7 +690,6 @@ async function main() {
         emitProgress('unity', 88, '正在启动三维实时大屏', '加载 Unity 场景与内嵌后台窗口');
         await startNativeClient(applicationOrigin, writablePaths);
 
-        // Give Unity 1.5s to bring its window up, then hide the startup card.
         await new Promise(r => setTimeout(r, 1500));
         emitHost({ type: 'tray_state', dashboard_ready: true, mode: deployment.mode === 'client' ? '现场采集' : '展示模式' });
         emitHost({ type: 'ready', origin: applicationOrigin });
@@ -614,6 +701,11 @@ async function main() {
             detail: writablePaths?.logsDir ? `日志目录：${writablePaths.logsDir}` : ''
         });
     }
+}
+
+async function main() {
+    attachHostCommandReader();
+    await bootstrapApplication();
 }
 
 void main();

@@ -260,6 +260,22 @@ test('defaultRunUninstallerProcess preserves collector-service.json and site dat
     assert.match(innerScript, /sc\.exe" delete \$serviceName/);
 });
 
+test('startUninstall defaults to preserving local config and passes removeLocalConfig only when explicitly opted in', async () => {
+    const received = [];
+    const manager = createCollectorInstallManager({
+        resolveContext: () => ({ isPackaged: false, execPath: process.execPath, projectRoot: rootDir }),
+        runUninstallerProcess: async opts => { received.push(Boolean(opts.removeLocalConfig)); },
+        switchGatewayToDisplay: async () => {}
+    });
+    const r1 = manager.startUninstall();
+    const t1 = await waitForTerminalState(manager, r1.operationId);
+    assert.equal(t1.state, 'completed');
+    const r2 = manager.startUninstall({ removeLocalConfig: true });
+    const t2 = await waitForTerminalState(manager, r2.operationId);
+    assert.equal(t2.state, 'completed');
+    assert.deepEqual(received, [false, true]);
+});
+
 test('desktop packaging includes collectorInstallFlow and endpoints stay behind loopback token gate', () => {
     const pkg = require('../package.json');
     assert.ok(pkg.build.files.includes('collectorInstallFlow.cjs'));

@@ -230,6 +230,7 @@ export const adminApi = {
     async patchLoadingExperience(patch) { return readApiJson(await fetch(`${API_BASE}/settings/loading-experience/config`, { method: 'PATCH', headers: {'Content-Type':'application/json'}, body: JSON.stringify(patch) }), '保存外观设置失败') },
     async getCollectorStatus(signal) { return readApiJson(await fetch(`${API_BASE}/collector/status`, { signal }), '读取采集状态失败') },
     async setCollectorMode(data) { return readApiJson(await fetch(`${API_BASE}/collector/mode`, { method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify(data) }), '切换数据来源失败') },
+    async clearCollectorData(data) { return readApiJson(await fetch(`${API_BASE}/collector/clear-data`, { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(data || {}) }), '清理采集数据失败') },
     async saveSettings(data) { return readApiJson(await fetch(`${API_BASE}/settings`, { method: 'PUT', headers: {'Content-Type':'application/json'}, body: JSON.stringify(data) }), '保存设置失败') },
     async uploadAppearanceImage(file) {
         const body = new FormData()
@@ -242,6 +243,7 @@ export const adminApi = {
     async refreshCastDevices() { return readApiJson(await fetch(`${API_BASE}/system/cast/refresh`, { method: 'POST', headers: {'Content-Type':'application/json'}, body: '{}' }), '搜索局域网电视失败') },
     async startCast(deviceId) { return readApiJson(await fetch(`${API_BASE}/system/cast/start`, { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ deviceId }) }), '投屏到电视失败') },
     async stopCast() { return readApiJson(await fetch(`${API_BASE}/system/cast/stop`, { method: 'POST', headers: {'Content-Type':'application/json'}, body: '{}' }), '停止投屏失败') },
+    async clearCastData() { return readApiJson(await fetch(`${API_BASE}/system/cast/clear-data`, { method: 'POST', headers: {'Content-Type':'application/json'}, body: '{}' }), '清理投屏记录失败') },
     async getNativePreviewStatus() { return readApiJson(await fetch(`${API_BASE}/native-preview/status`, { signal: AbortSignal.timeout(5000) }), '读取 Unity 实时预览状态失败') },
     async sendNativePreview(data) { return readApiJson(await fetch(`${API_BASE}/native-preview`, { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(data) }), '推送 Unity 实时预览失败') },
     async getDatabaseConfig() { return (await fetch(`${API_BASE}/database/config`)).json() },

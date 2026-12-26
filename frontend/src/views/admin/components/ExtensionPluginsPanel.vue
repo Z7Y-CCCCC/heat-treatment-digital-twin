@@ -12,6 +12,7 @@ import {
   createBrowserExtensionPluginBridge,
   resolveExtensionPluginErrorMessage
 } from '../../../runtime/extensionPluginBridge.js'
+import PluginUninstallDialog from './PluginUninstallDialog.vue'
 
 const props = defineProps({
   confirm: { type: Function, required: true },
@@ -53,6 +54,7 @@ const loading = ref(false)
 const openingFolder = ref(false)
 const loadError = ref('')
 const globalNotice = ref('')
+const pendingUninstallPlugin = ref(null)
 const catalogMap = reactive({
   collector: { installed: false, running: false, version: '', sizeBytes: 0, sourceAvailable: false, sourceSizeBytes: 0, packageState: 'missing', packageKind: '', packageFileName: '', packageFileCount: 0, packageError: '', requiresAdmin: true },
   'screen-cast': { installed: false, running: false, version: '', sizeBytes: 0, sourceAvailable: false, sourceSizeBytes: 0, packageState: 'missing', packageKind: '', packageFileName: '', packageFileCount: 0, packageError: '', requiresAdmin: false }
@@ -167,7 +169,7 @@ async function refreshCatalog() {
   }
 }
 
-async function pollOperation(pluginId, operationId, action, handoffToken = '') {
+async function pollOperation(pluginId, operationId, action, handoffToken = '', uninstallOptions = null) {
   const finishFailure = (stageText, code) => {
     stopPolling(pluginId)
     if (pluginId === 'collector') releaseSessionTransition()
@@ -196,6 +198,7 @@ async function pollOperation(pluginId, operationId, action, handoffToken = '') {
       if (disposed) return
       if (status.state === 'completed') {
         stopPolling(pluginId)
+        const cleanedLabels = []
         if (pluginId === 'collector') {
           let handoffCompleted = false
           if (handoffToken) {
@@ -214,14 +217,40 @@ async function pollOperation(pluginId, operationId, action, handoffToken = '') {
           }
           releaseSessionTransition()
           if (disposed) return
+          if (action === 'uninstall' && uninstallOptions) {
+            if (uninstallOptions.removeLocalConfig) cleanedLabels.push('本机服务配置与缓存')
+            if (uninstallOptions.clearHistory || uninstallOptions.clearPointConfig) {
+              try {
+                await adminApi.clearCollectorData({
+                  clearHistory: Boolean(uninstallOptions.clearHistory),
+                  clearPointConfig: Boolean(uninstallOptions.clearPointConfig)
+                })
+                if (uninstallOptions.clearHistory) cleanedLabels.push('采集历史与报警记录')
+                if (uninstallOptions.clearPointConfig) cleanedLabels.push('设备 PLC 点位映射')
+              } catch (cleanupErr) {
+                loadError.value = cleanupErr?.message || '插件已卸载，但数据库清理未能完成，请重试。'
+              }
+            }
+          }
           emit('collector-changed', action)
         } else if (pluginId === 'screen-cast') {
+          if (action === 'uninstall' && uninstallOptions?.clearCastHistory) {
+            try {
+              await adminApi.clearCastData()
+              cleanedLabels.push('已记住的电视设备列表')
+            } catch (cleanupErr) {
+              loadError.value = cleanupErr?.message || '插件已卸载，但投屏记录清理未能完成。'
+            }
+          }
           emit('cast-changed', action)
         }
         const meta = PLUGIN_CATALOG_META.find(item => item.id === pluginId)
-        const completedText = action === 'uninstall'
+        const baseCompletedText = action === 'uninstall'
           ? (meta?.uninstalledNotice || status.stage || '插件已卸载')
           : (meta?.installedNotice || status.stage || '插件安装完成')
+        const completedText = action === 'uninstall' && cleanedLabels.length
+          ? `已卸载：已隐藏对应功能入口，并同步清理了${cleanedLabels.join('、')}。`
+          : baseCompletedText
         operations[pluginId] = {
           operationId,
           action,
@@ -259,20 +288,22 @@ async function pollOperation(pluginId, operationId, action, handoffToken = '') {
   await step()
 }
 
-async function startPluginOperation(plugin, action) {
+function requestUninstall(plugin) {
+  if (disposed || anyBusy.value || !plugin.canEdit) return
+  pendingUninstallPlugin.value = plugin
+}
+
+async function confirmPluginUninstall(uninstallOptions) {
+  const plugin = pendingUninstallPlugin.value
+  pendingUninstallPlugin.value = null
+  if (!plugin || disposed) return
+  await startPluginOperation(plugin, 'uninstall', uninstallOptions)
+}
+
+async function startPluginOperation(plugin, action, uninstallOptions = null) {
   if (disposed || anyBusy.value || !plugin.canEdit) return
   globalNotice.value = ''
   loadError.value = ''
-
-  if (action === 'uninstall') {
-    const ok = await props.confirm(
-      plugin.id === 'collector'
-        ? '卸载后将停止本机独立采集服务，并自动切回展示模式（现场数据库与配置均保留）。确认卸载现场 PLC 采集插件吗？'
-        : '卸载后将移除本地视频编码器，局域网电视无线投屏将不可用（可随时重新安装）。确认卸载局域网电视投屏插件吗？',
-      { title: `卸载${plugin.name}`, confirmText: '确认卸载', cancelText: '取消', danger: true }
-    )
-    if (!ok || disposed) return
-  }
 
   let handoffToken = ''
   if (plugin.id === 'collector') {
@@ -298,7 +329,7 @@ async function startPluginOperation(plugin, action) {
 
   try {
     const response = action === 'uninstall'
-      ? await bridge.uninstallPlugin(plugin.id)
+      ? await bridge.uninstallPlugin(plugin.id, { removeLocalConfig: Boolean(uninstallOptions?.removeLocalConfig) })
       : await bridge.installPlugin(plugin.id)
     if (disposed) {
       if (plugin.id === 'collector') releaseSessionTransition()
@@ -308,7 +339,7 @@ async function startPluginOperation(plugin, action) {
       throw Object.assign(new Error('未能启动插件操作'), { code: 'PLUGIN_OPERATION_FAILED' })
     }
     operations[plugin.id].operationId = response.operationId
-    await pollOperation(plugin.id, response.operationId, action, handoffToken)
+    await pollOperation(plugin.id, response.operationId, action, handoffToken, uninstallOptions)
   } catch (error) {
     if (plugin.id === 'collector') releaseSessionTransition()
     if (disposed) return
@@ -533,7 +564,7 @@ onUnmounted(() => {
               type="button"
               class="ep-btn ep-btn-danger"
               :disabled="anyBusy || !plugin.canEdit || !bridge.native"
-              @click="startPluginOperation(plugin, 'uninstall')"
+              @click="requestUninstall(plugin)"
             >
               {{ plugin.busy && plugin.op?.action === 'uninstall' ? '卸载中…' : '卸载' }}
             </button>
@@ -550,6 +581,13 @@ onUnmounted(() => {
         </footer>
       </article>
     </div>
+
+    <PluginUninstallDialog
+      :open="Boolean(pendingUninstallPlugin)"
+      :plugin="pendingUninstallPlugin"
+      @cancel="pendingUninstallPlugin = null"
+      @confirm="confirmPluginUninstall"
+    />
   </section>
 </template>
 

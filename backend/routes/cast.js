@@ -87,5 +87,16 @@ module.exports = function createCastRouter(controller = {}) {
         }
     });
 
+    router.post('/clear-data', async (req, res) => {
+        try {
+            await controller.screenCast.stop().catch(() => {});
+            const result = controller.discovery?.history?.clear?.() || { cleared: true, count: 0 };
+            if (controller.discovery?.devices?.clear) controller.discovery.devices.clear();
+            res.json({ success: true, clearedRememberedDevices: result.count || 0 });
+        } catch (error) {
+            res.status(500).json({ success: false, error: `清除投屏记录失败：${error.message}` });
+        }
+    });
+
     return router;
 };

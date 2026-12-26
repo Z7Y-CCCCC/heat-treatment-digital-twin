@@ -21,15 +21,15 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, PostMessageW,
     PostQuitMessage, RegisterClassW, TranslateMessage, CS_HREDRAW, CS_VREDRAW, MSG,
-    WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_LBUTTONDBLCLK, WM_PAINT, WM_RBUTTONUP, WNDCLASSW,
-    WS_EX_APPWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_PAINT, WM_RBUTTONUP,
+    WNDCLASSW, WS_EX_APPWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 use job_object::ProcessJob;
 use protocol::{encode_host_command, parse_supervisor_line, HostCommand, SupervisorMessage};
 use startup_window::{
-    apply_visibility, center_window, paint_startup_window, repaint, StartupUiState,
-    STARTUP_WIN_HEIGHT, STARTUP_WIN_WIDTH,
+    apply_visibility, center_window, hit_test_error_button, paint_startup_window, repaint,
+    ErrorButtonHit, StartupUiState, STARTUP_WIN_HEIGHT, STARTUP_WIN_WIDTH,
 };
 use tray::{
     load_app_icon, TrayIcon, CMD_OPEN_LOGS, CMD_QUIT, CMD_RESTART_UNITY, CMD_SHOW_ADMIN,
@@ -311,6 +311,23 @@ unsafe extern "system" fn wnd_proc(
                     paint_startup_window(hwnd, &rt.ui);
                 }
             });
+            0
+        }
+        WM_LBUTTONUP => {
+            let x = (lparam & 0xFFFF) as i16 as i32;
+            let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+            let hit = STATE.with(|cell| {
+                cell.borrow()
+                    .as_ref()
+                    .and_then(|rt| hit_test_error_button(x, y, rt.ui.is_error))
+            });
+            if let Some(button) = hit {
+                match button {
+                    ErrorButtonHit::OpenLogs => dispatch_action("open_logs"),
+                    ErrorButtonHit::Retry => dispatch_action("retry_startup"),
+                    ErrorButtonHit::Quit => initiate_graceful_quit(hwnd, "error_window_quit"),
+                }
+            }
             0
         }
         WM_APP_TRAY => {

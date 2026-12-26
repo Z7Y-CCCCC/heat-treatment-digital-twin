@@ -5,9 +5,9 @@ use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, CreateFontW, CreatePen, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint,
     FillRect, InvalidateRect, RoundRect, SelectObject, SetBkMode, SetTextColor,
-    CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DT_LEFT, DT_NOPREFIX,
-    DT_RIGHT, DT_SINGLELINE, DT_WORDBREAK, FW_BOLD, FW_NORMAL, FW_SEMIBOLD, OUT_DEFAULT_PRECIS,
-    PAINTSTRUCT, PS_SOLID, TRANSPARENT,
+    CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DT_CENTER, DT_LEFT,
+    DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, FW_BOLD, FW_NORMAL,
+    FW_SEMIBOLD, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, TRANSPARENT,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetClientRect, GetSystemMetrics, SetWindowPos, ShowWindow, HWND_TOP, SM_CXSCREEN, SM_CYSCREEN,
@@ -17,7 +17,51 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use crate::win32_util::{to_wide_null, APP_TITLE};
 
 pub const STARTUP_WIN_WIDTH: i32 = 460;
-pub const STARTUP_WIN_HEIGHT: i32 = 210;
+pub const STARTUP_WIN_HEIGHT: i32 = 232;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErrorButtonHit {
+    Retry,
+    OpenLogs,
+    Quit,
+}
+
+pub fn error_button_rects() -> [(ErrorButtonHit, RECT, &'static str, bool); 3] {
+    let top = STARTUP_WIN_HEIGHT - 48;
+    let bottom = STARTUP_WIN_HEIGHT - 16;
+    [
+        (
+            ErrorButtonHit::OpenLogs,
+            RECT { left: 28, top, right: 128, bottom },
+            "打开日志",
+            false,
+        ),
+        (
+            ErrorButtonHit::Retry,
+            RECT { left: 238, top, right: 332, bottom },
+            "重试启动",
+            true,
+        ),
+        (
+            ErrorButtonHit::Quit,
+            RECT { left: 344, top, right: STARTUP_WIN_WIDTH - 28, bottom },
+            "退出",
+            false,
+        ),
+    ]
+}
+
+pub fn hit_test_error_button(x: i32, y: i32, is_error: bool) -> Option<ErrorButtonHit> {
+    if !is_error {
+        return None;
+    }
+    for (kind, r, _, _) in error_button_rects() {
+        if x >= r.left && x <= r.right && y >= r.top && y <= r.bottom {
+            return Some(kind);
+        }
+    }
+    None
+}
 
 #[derive(Debug, Clone)]
 pub struct StartupUiState {
@@ -249,9 +293,9 @@ pub fn paint_startup_window(hwnd: HWND, state: &StartupUiState) {
         let detail = to_wide_null(&state.detail);
         let mut detail_rect = RECT {
             left: 28,
-            top: 116,
+            top: 114,
             right: rect.right - 28,
-            bottom: rect.bottom - 18,
+            bottom: if state.is_error { rect.bottom - 58 } else { rect.bottom - 18 },
         };
         DrawTextW(
             hdc,
@@ -260,6 +304,40 @@ pub fn paint_startup_window(hwnd: HWND, state: &StartupUiState) {
             &mut detail_rect,
             DT_LEFT | DT_WORDBREAK | DT_NOPREFIX,
         );
+
+        // Actionable buttons in error state
+        if state.is_error {
+            let btn_font = make_font(12, FW_SEMIBOLD as i32);
+            SelectObject(hdc, btn_font);
+            for (_, r, label, primary) in error_button_rects() {
+                let (bg, border, fg) = if primary {
+                    (rgb(37, 99, 235), rgb(37, 99, 235), rgb(255, 255, 255))
+                } else {
+                    (rgb(248, 250, 253), rgb(208, 219, 233), rgb(51, 65, 85))
+                };
+                let b_pen = CreatePen(PS_SOLID, 1, border);
+                let b_brush = CreateSolidBrush(bg);
+                let op = SelectObject(hdc, b_pen);
+                let ob = SelectObject(hdc, b_brush);
+                RoundRect(hdc, r.left, r.top, r.right, r.bottom, 8, 8);
+                SelectObject(hdc, op);
+                SelectObject(hdc, ob);
+                DeleteObject(b_pen);
+                DeleteObject(b_brush);
+
+                SetTextColor(hdc, fg);
+                let mut text_rect = r;
+                let wlabel = to_wide_null(label);
+                DrawTextW(
+                    hdc,
+                    wlabel.as_ptr(),
+                    -1,
+                    &mut text_rect,
+                    DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                );
+            }
+            DeleteObject(btn_font);
+        }
 
         SelectObject(hdc, old_font);
         DeleteObject(brand_font);

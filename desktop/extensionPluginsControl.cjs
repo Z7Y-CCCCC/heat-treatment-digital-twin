@@ -209,18 +209,34 @@ function createExtensionPluginsController({
                 return true;
             }
             const [, pluginId, action] = actionMatch;
-            try {
-                const mgr = pluginId === 'collector' ? ensureCollectorManager() : ensureScreenCastManager();
-                const result = action === 'uninstall' ? mgr.startUninstall() : mgr.start();
-                replyJson(response, 202, { success: true, accepted: Boolean(result?.accepted), operationId: result?.operationId });
-            } catch (error) {
-                logError(error);
-                const known = pluginId === 'collector' ? COLLECTOR_KNOWN_CODES : SCREEN_CAST_KNOWN_CODES;
-                const fallback = pluginId === 'collector' ? 'COLLECTOR_INSTALL_FAILED' : SCREEN_CAST_ERROR_CODES.FAILED;
-                const code = known.has(error?.code) ? error.code : fallback;
-                const status = code === 'BUSY' ? 409 : code.endsWith('NOT_FOUND') ? 404 : 400;
-                replyJson(response, status, { success: false, code });
-            }
+            const chunks = [];
+            let size = 0;
+            request.on('data', chunk => {
+                size += chunk.length;
+                if (size <= 4096) chunks.push(chunk);
+            });
+            request.on('end', () => {
+                let parsedBody = {};
+                if (chunks.length) {
+                    try {
+                        const raw = Buffer.concat(chunks).toString('utf8').trim();
+                        if (raw) parsedBody = JSON.parse(raw);
+                    } catch { parsedBody = {}; }
+                }
+                const uninstallOptions = { removeLocalConfig: parsedBody?.removeLocalConfig === true };
+                try {
+                    const mgr = pluginId === 'collector' ? ensureCollectorManager() : ensureScreenCastManager();
+                    const result = action === 'uninstall' ? mgr.startUninstall(uninstallOptions) : mgr.start();
+                    replyJson(response, 202, { success: true, accepted: Boolean(result?.accepted), operationId: result?.operationId });
+                } catch (error) {
+                    logError(error);
+                    const known = pluginId === 'collector' ? COLLECTOR_KNOWN_CODES : SCREEN_CAST_KNOWN_CODES;
+                    const fallback = pluginId === 'collector' ? 'COLLECTOR_INSTALL_FAILED' : SCREEN_CAST_ERROR_CODES.FAILED;
+                    const code = known.has(error?.code) ? error.code : fallback;
+                    const status = code === 'BUSY' ? 409 : code.endsWith('NOT_FOUND') ? 404 : 400;
+                    replyJson(response, status, { success: false, code });
+                }
+            });
             return true;
         }
 

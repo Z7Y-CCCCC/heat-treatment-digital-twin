@@ -96,5 +96,11 @@ function pass(name) { checks++; console.log('PASS ' + name); }
     for (let i = 0; i < 40; i++) history.remember(tv('192.0.2.10', `uuid:bounded-${i}`), new Date(1800000000000 + i).toISOString());
     assert.equal(history.list().length, 32); assert.equal(new CastHistory({ file }).list().length, 32);
     pass('corrupt/failed history storage degrades without crashing cast; failed writes do not pretend success; record count stays bounded');
+    const cleared = history.clear();
+    assert.equal(cleared.cleared, true);
+    assert.equal(cleared.count, 32);
+    assert.deepEqual(history.list(), []);
+    assert.equal(fs.existsSync(file), false);
+    pass('CastHistory.clear() removes remembered devices and deletes cast-history.json cleanly');
     console.log(`Cast history: ${checks} groups passed; isolated evidence: ${directory}`);
 })().catch(error => { console.error(error); process.exitCode = 1; });

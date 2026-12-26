@@ -132,8 +132,8 @@ export function createExtensionPluginBridge({
     installPlugin(pluginId, { timeoutMs = 35000 } = {}) {
       return send('install', { pluginId }, timeoutMs)
     },
-    uninstallPlugin(pluginId, { timeoutMs = 35000 } = {}) {
-      return send('uninstall', { pluginId }, timeoutMs)
+    uninstallPlugin(pluginId, { removeLocalConfig = false, timeoutMs = 35000 } = {}) {
+      return send('uninstall', { pluginId, removeLocalConfig: Boolean(removeLocalConfig) }, timeoutMs)
     },
     getOperationStatus(pluginId, operationId, { timeoutMs = 15000 } = {}) {
       return controlOperation('status', pluginId, operationId, timeoutMs)

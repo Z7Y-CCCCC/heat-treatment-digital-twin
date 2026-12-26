@@ -126,6 +126,12 @@ internal sealed partial class AdminPanelForm
             var route = $"extension-plugins/{pluginId}/{mode}";
             using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(origin, route));
             request.Headers.TryAddWithoutValidation("x-desktop-control-token", _options.DesktopControlToken);
+            if (mode == "uninstall")
+            {
+                var removeLocalConfig = SanitizeBool(root, "removeLocalConfig");
+                var bodyJson = JsonSerializer.Serialize(new { removeLocalConfig });
+                request.Content = new StringContent(bodyJson, System.Text.Encoding.UTF8, "application/json");
+            }
             using var response = await ExtensionPluginClient.SendAsync(request, _pipeCancellation.Token);
             var body = await response.Content.ReadAsStringAsync(_pipeCancellation.Token);
             if (body.Length > 65536) throw new InvalidOperationException("桌面控制响应过大");

@@ -80,7 +80,9 @@ test('ExtensionPluginsPanel renders both plugins, installs screen-cast with live
   }).content
   for (const match of [...compiled.matchAll(/from\s+(['"])([^'"]+)\1/g)]) {
     const spec = match[2]
-    const resolved = spec.startsWith('.') ? new URL(spec, sourceUrl).href : import.meta.resolve(spec)
+    const resolved = spec.endsWith('.vue')
+      ? 'data:text/javascript,export default { name: "StubDialog", render: () => null }'
+      : spec.startsWith('.') ? new URL(spec, sourceUrl).href : import.meta.resolve(spec)
     compiled = compiled.replace(match[0], `from ${JSON.stringify(resolved)}`)
   }
   const { default: Panel } = await import(`data:text/javascript;base64,${Buffer.from(compiled).toString('base64')}`)
@@ -195,6 +197,16 @@ test('AdminPanel wires ExtensionPluginsPanel, hides redundant engine banner, and
   assert.match(panel, /<UsersAndSecuritySettings/)
   assert.doesNotMatch(panel, /DataCenterCollectorStrip/)
   assert.match(panel, /class="nav-collapse-btn"[\s\S]*:aria-expanded="!isAdminNavCollapsed"[\s\S]*<svg viewBox="0 0 24 24"><path d="m14 6-6 6 6 6" \/><\/svg>/)
+})
+
+test('PluginUninstallDialog defaults to preserving all plugin data and exposes explicit cleanup checkboxes', async () => {
+  const dialog = await readFile(new URL('../src/views/admin/components/PluginUninstallDialog.vue', import.meta.url), 'utf8')
+  assert.match(dialog, /keepAllData:\s*true/)
+  assert.match(dialog, /保留插件配置与数据（推荐）/)
+  assert.match(dialog, /removeLocalConfig/)
+  assert.match(dialog, /clearHistory/)
+  assert.match(dialog, /clearPointConfig/)
+  assert.match(dialog, /clearCastHistory/)
 })
 
 test('designerWorkspaceMode normalizes and persists standard/advanced tiers safely', async () => {

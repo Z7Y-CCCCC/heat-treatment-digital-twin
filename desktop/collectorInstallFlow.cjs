@@ -373,16 +373,33 @@ function defaultRunInstallerProcess({ pluginDir, userDataDir, logPath, programDa
     });
 }
 
-function defaultRunUninstallerProcess({ programFiles, logPath, onChild, onProgress }) {
+function defaultRunUninstallerProcess({ programFiles, programData, removeLocalConfig = false, logPath, onChild, onProgress }) {
     return new Promise((resolve, reject) => {
         const powershellExe = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
         const installRoot = path.join(programFiles || process.env.ProgramW6432 || process.env.ProgramFiles || 'C:\\Program Files', 'HeatTreatmentCollectorPlugin');
+        const machineDataRoot = path.join(programData || process.env.ProgramData || 'C:\\ProgramData', 'HeatTreatmentDigitalTwin');
 
         // Run elevated PowerShell to stop/delete the Windows service and remove
-        // the plugin program directory while preserving BOTH all site data AND
-        // collector-service.json (matching official 安装采集服务.ps1 -Uninstall),
-        // so reinstalling later reconnects to the original site data & dependency
-        // cache instead of forking an empty collector-empty-* directory.
+        // the plugin program directory. By default (removeLocalConfig=false),
+        // BOTH all site data AND collector-service.json are preserved so
+        // reinstalling later reconnects to original site data. When the user
+        // explicitly opts into cleaning local collector service config/cache,
+        // only collector-service.json and ProgramData\HeatTreatmentDigitalTwin\collector
+        // are removed after the service stops.
+        const removeLocalDataBlock = removeLocalConfig ? `
+$machineRoot = '${machineDataRoot.replace(/'/g, "''")}'
+$cfgFile = Join-Path $machineRoot 'collector-service.json'
+if (Test-Path -LiteralPath $cfgFile) {
+    Remove-Item -LiteralPath $cfgFile -Force -ErrorAction SilentlyContinue
+}
+$collectorDataDir = Join-Path $machineRoot 'collector'
+if (Test-Path -LiteralPath $collectorDataDir) {
+    $fullData = [IO.Path]::GetFullPath($collectorDataDir).TrimEnd('\\')
+    if ($fullData.EndsWith('HeatTreatmentDigitalTwin\\collector', [StringComparison]::OrdinalIgnoreCase)) {
+        Remove-Item -LiteralPath $fullData -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+` : '';
         const innerScript = `
 $ErrorActionPreference = 'Stop'
 $installRoot = $env:DT_UNINSTALL_ROOT
@@ -413,6 +430,7 @@ if ($installRoot -and (Test-Path -LiteralPath $installRoot)) {
         }
     }
 }
+${removeLocalDataBlock}
 Write-Output 'COLLECTOR_UNINSTALLED'
 `;
         const elevatedWrapper = `
@@ -724,9 +742,10 @@ function createCollectorInstallManager({
         return { accepted: true, operationId: op.id };
     }
 
-    function startUninstall() {
+    function startUninstall(options = {}) {
         prune();
         if (activeId) throw createInstallError(INSTALL_ERROR_CODES.BUSY, '已有采集插件操作正在执行');
+        const removeLocalConfig = Boolean(options?.removeLocalConfig);
         const ctx = resolveContext();
         const op = createOperation('uninstall', '正在准备卸载采集插件…');
         op.canPause = false;
@@ -741,11 +760,12 @@ function createCollectorInstallManager({
                 } catch { /* ignore */ }
             };
             try {
-                appendLog('开始卸载采集插件（保留原有现场数据）');
+                appendLog(removeLocalConfig ? '开始卸载采集插件（同时清理本机服务配置与运行缓存）' : '开始卸载采集插件（保留原有现场数据）');
                 update(op, { progress: 25, stage: '等待管理员权限确认并停止采集服务…' });
                 await runUninstallerProcess({
                     programFiles: ctx.programFiles,
                     programData: ctx.programData,
+                    removeLocalConfig,
                     logPath,
                     onChild: child => { op.activeChild = child; },
                     onProgress: phase => {
@@ -762,13 +782,13 @@ function createCollectorInstallManager({
                 update(op, { progress: 82, canCancel: false, stage: '正在切回本地展示模式…' });
                 await switchGatewayToDisplay();
 
-                appendLog('采集插件已卸载，现场数据完整保留');
+                appendLog(removeLocalConfig ? '采集插件已卸载，本机服务配置与运行缓存已清理' : '采集插件已卸载，现场数据完整保留');
                 update(op, {
                     state: 'completed',
                     progress: 100,
                     canPause: false,
                     canCancel: false,
-                    stage: '采集插件已卸载，现场数据已完整保留',
+                    stage: removeLocalConfig ? '采集插件已卸载，本机服务配置与缓存已清理' : '采集插件已卸载，现场数据已完整保留',
                     code: null
                 });
             } catch (error) {

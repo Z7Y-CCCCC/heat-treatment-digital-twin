@@ -43,4 +43,33 @@ router.put('/mode', async (req, res) => {
         res.json({ success: true, mode: body.mode, runtimeApplied });
     } catch (error) { res.status(error.statusCode || 400).json({ error: error.message }); }
 });
+router.post('/clear-data', async (req, res) => {
+    try {
+        const body = req.body && typeof req.body === 'object' ? req.body : {};
+        const clearHistory = body.clearHistory === true;
+        const clearPointConfig = body.clearPointConfig === true;
+        if (!clearHistory && !clearPointConfig) {
+            return res.json({ success: true, cleared: { history: false, pointConfig: false } });
+        }
+        const db = await getDb();
+        const counts = { pointSamples: 0, eventLogs: 0, metricSnapshots: 0, dataPoints: 0, devicesReset: 0 };
+        await db.transaction(async tx => {
+            if (clearHistory) {
+                counts.pointSamples = Number((await tx.run('DELETE FROM point_samples'))?.changes || 0);
+                counts.eventLogs = Number((await tx.run('DELETE FROM event_logs'))?.changes || 0);
+                counts.metricSnapshots = Number((await tx.run('DELETE FROM metric_snapshots'))?.changes || 0);
+            }
+            if (clearPointConfig) {
+                counts.dataPoints = Number((await tx.run('DELETE FROM data_points'))?.changes || 0);
+                counts.devicesReset = Number((await tx.run("UPDATE devices SET plc_enabled = 0 WHERE plc_enabled <> 0"))?.changes || 0);
+            }
+            await tx.run("UPDATE settings SET value = 'external' WHERE `key` = 'data_mode' AND value = 'integrated_plc'");
+            await tx.run("UPDATE factory_settings SET value = 'external', updated_at = CURRENT_TIMESTAMP WHERE `key` = 'data_mode' AND value = 'integrated_plc'");
+        });
+        global.wsServer?.broadcast?.('configuration_changed', { factoryId: req.factoryId, keys: ['data_mode', 'collector_cleared'], timestamp: Date.now() });
+        res.json({ success: true, cleared: { history: clearHistory, pointConfig: clearPointConfig }, counts });
+    } catch (error) {
+        res.status(500).json({ success: false, error: `清理采集数据失败：${error.message}` });
+    }
+});
 module.exports = router;

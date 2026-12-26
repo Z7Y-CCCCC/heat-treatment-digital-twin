@@ -50,5 +50,17 @@ class CastHistory {
             return false;
         }
     }
+    clear() {
+        const count = this.entries.size;
+        this.entries = new Map();
+        this.error = '';
+        try {
+            if (fs.existsSync(this.file)) fs.unlinkSync(this.file);
+        } catch (error) {
+            this.error = `清除投屏记录失败：${error.message}`;
+            return { cleared: false, count, error: this.error };
+        }
+        return { cleared: true, count };
+    }
 }
 module.exports = { CastHistory, stableCastId };
