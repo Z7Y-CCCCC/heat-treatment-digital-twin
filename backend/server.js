@@ -87,9 +87,18 @@ const frontendDistDir = process.env.APP_RUNTIME_ROLE === 'collector' ? null : pr
     : path.resolve(__dirname, '..', 'frontend', 'dist');
 const deprecatedDashboardPage = path.join(__dirname, 'deprecated-dashboard.html');
 
-for (const dir of [uploadsDir, audioUploadsDir, assetModelsDir]) {
+for (const dir of [uploadsDir, audioUploadsDir]) {
     if (!fs.existsSync(dir)) {
         fs.mkdirSync(dir, { recursive: true });
+    }
+}
+// In installed Program Files layouts under a low-privilege service account,
+// backend/assets is intentionally empty/read-only and must not crash startup.
+if (!fs.existsSync(assetModelsDir)) {
+    try {
+        fs.mkdirSync(assetModelsDir, { recursive: true });
+    } catch (error) {
+        if (!['EPERM', 'EACCES', 'EROFS'].includes(error?.code)) throw error;
     }
 }
 

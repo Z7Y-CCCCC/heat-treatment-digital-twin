@@ -1,22 +1,31 @@
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
-const POLICY_VERSION = 'backend-dependencies-runtime-v2';
+const POLICY_VERSION = 'backend-dependencies-runtime-v3';
 const normalize = name => name.replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/$/, '');
 function entryTargets(value, output = []) {
     if (typeof value === 'string') output.push(value);
     else if (Array.isArray(value)) value.forEach(item => entryTargets(item, output));
     else if (value && typeof value === 'object') for (const [condition, item] of Object.entries(value)) {
-        // TypeScript declarations are not a Node runtime condition.
-        if (condition !== 'types' && !condition.startsWith('types@')) entryTargets(item, output);
+        // TypeScript declarations and browser/react-native-only conditions are not Node runtime targets.
+        if (condition !== 'types' && !condition.startsWith('types@') && condition !== 'browser' && condition !== 'react-native') entryTargets(item, output);
     }
     return output;
 }
+function isLicenseNotice(base) {
+    return /^\.?(?:(?:third[ _-]?party|3rd[ _-]?party)[ _-]*)?(?:licen[cs]es?|copying|copyright|notices?)(?:[._ -]|$)/i.test(base);
+}
 function runtimeFile(name) {
-    const base = path.posix.basename(normalize(name));
+    const normalized = normalize(name);
+    const base = path.posix.basename(normalized);
     // Notices remain in every archive, including LICENSE.md / COPYING.md.
-    if (/^\.?(?:(?:third[ _-]?party|3rd[ _-]?party)[ _-]*)?(?:licen[cs]es?|copying|copyright|notices?)(?:[._ -]|$)/i.test(base)) return true;
-    return !/\.(?:ts|tsx|mts|cts|map|md|markdown)$/i.test(base);
+    if (isLicenseNotice(base)) return true;
+    if (/\.(?:ts|tsx|mts|cts|map|md|markdown)$/i.test(base)) return false;
+    // Pure TypeScript declaration packages, browser/React Native builds and nested test/doc fixtures never run in Node.
+    if (/^@types\//.test(normalized)) return false;
+    if (/^@azure\/msal-browser\//.test(normalized)) return false;
+    if (/\/(?:dist\/browser|dist\/react-native|dist-esm|__tests__|tests?|examples?|docs?|benchmarks?)\//i.test(normalized)) return false;
+    return true;
 }
 function dependencyRuntimePlan(source) {
     source = path.resolve(source);
@@ -33,7 +42,8 @@ function dependencyRuntimePlan(source) {
     for (const name of manifests) {
         const manifest = JSON.parse(fs.readFileSync(path.join(source, name), 'utf8').replace(/^\uFEFF/, ''));
         const prefix = path.posix.dirname(name);
-        for (const target of entryTargets([manifest.main, manifest.bin, manifest.exports, manifest.browser])) {
+        if (/^@types(?:\/|$)|^@azure\/msal-browser(?:\/|$)/.test(prefix)) continue;
+        for (const target of entryTargets([manifest.main, manifest.bin, manifest.exports])) {
             const resolved = path.posix.normalize(path.posix.join(prefix, target));
             if (resolved.startsWith('../') || path.posix.isAbsolute(resolved)) continue;
             if (!resolved.includes('*')) {

@@ -1,0 +1,58 @@
+.sliding-pill-host {
+  isolation: isolate;
+}
+
+.sliding-pill-host > .sliding-pill-thumb {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 0;
+  pointer-events: none;
+  box-sizing: border-box;
+  background: var(--sliding-pill-bg, #ffffff);
+  border: var(--sliding-pill-border, 0 solid transparent);
+  box-shadow: var(--sliding-pill-shadow, 0 2px 7px rgba(62, 89, 131, 0.12));
+  border-radius: var(--sliding-pill-radius, 999px);
+  opacity: 0;
+  transform: translate3d(0, 0, 0);
+  will-change: transform, width, height;
+  transition: none;
+}
+
+.sliding-pill-host.sliding-pill-ready > .sliding-pill-thumb {
+  transition:
+    transform 0.3s cubic-bezier(0.22, 1, 0.36, 1),
+    width 0.3s cubic-bezier(0.22, 1, 0.36, 1),
+    height 0.3s cubic-bezier(0.22, 1, 0.36, 1),
+    border-radius 0.24s ease,
+    opacity 0.18s ease;
+}
+
+.sliding-pill-host > button,
+.sliding-pill-host > a {
+  position: relative;
+  z-index: 1;
+  transition: color 0.22s ease, opacity 0.18s ease;
+}
+
+.sliding-pill-host.sliding-pill-ready > button[aria-pressed="true"],
+.sliding-pill-host.sliding-pill-ready > button[aria-selected="true"],
+.sliding-pill-host.sliding-pill-ready > button[aria-checked="true"],
+.sliding-pill-host.sliding-pill-ready > button[aria-current="page"],
+.sliding-pill-host.sliding-pill-ready > button.active,
+.sliding-pill-host.sliding-pill-ready > button.is-active,
+.sliding-pill-host.sliding-pill-ready > a[aria-current="page"],
+.sliding-pill-host.sliding-pill-ready > a.active,
+.sliding-pill-host.sliding-pill-ready > a.is-active {
+  background: transparent !important;
+  box-shadow: none !important;
+  border-color: transparent !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sliding-pill-host.sliding-pill-ready > .sliding-pill-thumb,
+  .sliding-pill-host > button,
+  .sliding-pill-host > a {
+    transition: none !important;
+  }
+}

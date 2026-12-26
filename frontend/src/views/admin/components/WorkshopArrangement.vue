@@ -35,7 +35,7 @@ function choose(event, value) { if (props.busy) return; treeOpen.value = false; 
       <button class="arrangement-tree-toggle btn btn-sm" type="button" :aria-expanded="treeOpen" @click="treeOpen = !treeOpen">对象列表</button>
       <label class="arrangement-workshop-select"><span>当前车间</span><select :value="workshopId" aria-label="编排车间" :disabled="busy" @change="choose('workshop', $event.target.value)"><option v-for="w in workshops" :key="w.id" :value="w.id">{{ w.name }}</option></select></label>
       <nav class="arrangement-breadcrumb" aria-label="编排层级"><button type="button" :aria-current="layer === 'workshop' ? 'page' : undefined" :disabled="busy" @click="choose('overview')">车间总览</button><template v-if="layer === 'line'"><span aria-hidden="true">/</span><strong>{{ line?.name || '产线' }}</strong></template></nav>
-      <div class="arrangement-view-switch" role="group" aria-label="编排视图"><button type="button" :aria-pressed="view === 'plan'" :disabled="busy" @click="choose('view', 'plan')">俯视排布</button><button v-if="canViewDevices" type="button" :aria-pressed="view === 'three'" :disabled="busy" @click="choose('view', 'three')">三维效果</button></div>
+      <div v-sliding-pill class="arrangement-view-switch" role="group" aria-label="编排视图"><button type="button" :aria-pressed="view === 'plan'" :disabled="busy" @click="choose('view', 'plan')">俯视排布</button><button v-if="canViewDevices" type="button" :aria-pressed="view === 'three'" :disabled="busy" @click="choose('view', 'three')">三维效果</button></div>
     </div>
     <div class="arrangement-body">
       <button v-if="treeOpen" type="button" class="arrangement-tree-scrim" aria-label="收起对象列表" @click="treeOpen = false"></button>

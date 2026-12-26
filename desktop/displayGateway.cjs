@@ -48,14 +48,18 @@ function gatewayListenError(error, port) {
     return error;
 }
 async function startDisplayGateway({ backendOrigin, frontendDir, portFile, workspaceAssetRoot }) {
-    const target = new URL(backendOrigin);
-    if (!['http:','https:'].includes(target.protocol) || target.username || target.password || target.pathname !== '/' || target.search || target.hash)
-        throw Error('Invalid collector origin');
+    const parseTarget = value => {
+        const parsed = new URL(value);
+        if (!['http:','https:'].includes(parsed.protocol) || parsed.username || parsed.password || parsed.pathname !== '/' || parsed.search || parsed.hash)
+            throw Error('Invalid collector origin');
+        return parsed;
+    };
+    let target = parseTarget(backendOrigin);
     // Source assets are only a development aid for the local collector. They
     // must never stand in for files on a remote service or in an installed product.
-    const localAssets = workspaceAssetRoot && ['127.0.0.1','localhost','[::1]'].includes(target.hostname)
+    let localAssets = workspaceAssetRoot && ['127.0.0.1','localhost','[::1]'].includes(target.hostname)
         ? path.resolve(workspaceAssetRoot) : null;
-    const root = path.resolve(frontendDir), sockets = new Set(), requests = new Set();
+    const root = path.resolve(frontendDir), sockets = new Set(), requests = new Set(), wsSockets = new Set();
     if (!fs.existsSync(path.join(root,'index.html'))) throw Error('大屏自身的界面资源不完整');
     let port=0, saved=null, savedBytes=null;
     if(portFile && fs.existsSync(portFile)) {
@@ -67,7 +71,7 @@ async function startDisplayGateway({ backendOrigin, frontendDir, portFile, works
         port=saved.port;
     }
     let origin, closing = false, pendingMigration=saved?.pendingOriginMigration || null;
-    const transport = target.protocol === 'https:' ? https : http;
+    let transport = target.protocol === 'https:' ? https : http;
     const valid = req => req.headers.host === new URL(origin).host
         && (!req.headers.origin || req.headers.origin === origin)
         && req.headers['sec-fetch-site'] !== 'cross-site';
@@ -142,6 +146,8 @@ async function startDisplayGateway({ backendOrigin, frontendDir, portFile, works
         upstream.on('upgrade',(response,remote,remoteHead)=>{
             remote.setTimeout(0);
             sockets.add(remote);remote.once('close',()=>sockets.delete(remote));
+            wsSockets.add(socket);socket.once('close',()=>wsSockets.delete(socket));
+            wsSockets.add(remote);remote.once('close',()=>wsSockets.delete(remote));
             socket.write(`HTTP/1.1 ${response.statusCode} ${response.statusMessage}\r\n`+response.rawHeaders.reduce((text,value,i,values)=>i%2?text:text+`${value}: ${values[i+1]}\r\n`,'')+'\r\n');
             if(head.length)remote.write(head);if(remoteHead.length)socket.write(remoteHead);
             socket.pipe(remote);remote.pipe(socket);socket.on('error',()=>remote.destroy());remote.on('error',()=>socket.destroy());
@@ -199,6 +205,14 @@ async function startDisplayGateway({ backendOrigin, frontendDir, portFile, works
     completeOriginMigration:async()=>{
         if(!pendingMigration)return;
         await persist({version:1,port:assignedPort});pendingMigration=null;
+    },setBackendOrigin:nextOrigin=>{
+        const nextTarget = parseTarget(nextOrigin);
+        target = nextTarget;
+        transport = target.protocol === 'https:' ? https : http;
+        localAssets = workspaceAssetRoot && ['127.0.0.1','localhost','[::1]'].includes(target.hostname)
+            ? path.resolve(workspaceAssetRoot) : null;
+        for (const ws of wsSockets) { try { ws.destroy(); } catch {} }
+        return target.origin;
     },close:async()=>{
         if(closing)return;closing=true;
         for(const request of requests)request.destroy();for(const socket of sockets)socket.destroy();

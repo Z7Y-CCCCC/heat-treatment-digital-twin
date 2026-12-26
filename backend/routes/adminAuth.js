@@ -154,6 +154,13 @@ module.exports = function createAdminAuthRouter(auth = getAdminAuth) {
     router.post('/native-ticket', handle((req, res, service) => {
         res.json({ success: true, ...service.createNativeTicket(suppliedAdminSession(req), req.get('x-csrf-token')) });
     }));
+    router.post('/handoff-ticket', createOperationRateLimiter({ name: 'handoff-ticket', limit: 20, windowMs: 60000 }), handle((req, res, service) => {
+        res.json({ success: true, ...service.createHandoffTicket(suppliedAdminSession(req), req.get('x-csrf-token'), activeAdminAccountSlot(req)) });
+    }));
+    router.post('/handoff-exchange', createOperationRateLimiter({ name: 'handoff-exchange', limit: 20, windowMs: 60000 }), handle((req, res, service) => {
+        const result = service.exchangeHandoffTicket(req.body?.handoffToken, suppliedAdminSession(req));
+        sendSession(req, res, result, result.slotId, true);
+    }));
     router.post('/display-bootstrap', createOperationRateLimiter({ name: 'display-bootstrap', limit: 30, windowMs: 60000 }), handle((req, res, service) => {
         if (isLicenseEnforced() && !getLicenseStatus().valid) {
             res.status(402).json({ success: false, code: 'LICENSE_REQUIRED', error: '请先激活当前电脑的大屏许可证' }); return;

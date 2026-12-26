@@ -7,14 +7,13 @@ import * as THREE from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { disposeSceneObject } from '../runtime/sceneResources.js'
 import { createRenderLoop } from '../runtime/renderLoop.js'
-import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { adminApi } from '../config/factoryConfig.js'
 import { SceneRuntime } from '../runtime/SceneRuntime.js'
 import { WorkshopTransformControls } from '../three/WorkshopTransformControls.js'
-import { fitCameraBox } from '../utils/cameraBoxFit.js'
-import { transformValues, WorkshopTransformHistory } from './admin/utils/workshopTransform.js'
+import { WorkshopTransformHistory } from './admin/utils/workshopTransform.js'
 import { usePreviewFullscreen } from '../runtime/usePreviewFullscreen.js'
 import { useNativeQuality } from '../runtime/nativeQuality.js'
+import { vSlidingPill } from '../directives/slidingPill.js'
 import { useServiceConnections } from './admin/composables/useServiceConnections.js'
 import QualityNotice from '../components/QualityNotice.vue'
 import AdminReadingSettings from './admin/components/AdminReadingSettings.vue'
@@ -38,24 +37,18 @@ import DataSourceWorkspace from './admin/components/DataSourceWorkspace.vue'
 import DataCenterWorkspace from './admin/components/DataCenterWorkspace.vue'
 import FactoryCollectionSettings from './admin/components/FactoryCollectionSettings.vue'
 import CollectorRuntimePanel from './admin/components/CollectorRuntimePanel.vue'
-import { normalizeDeviceGround } from '../../../shared/industrialGround.mjs'
 import WidgetRenderer from '../runtime/WidgetRenderer.vue'
 import { resolveBackendAssetUrl } from '../three/ModelFactory.js'
 import { restoreGltfNodeNames } from '../three/gltfNodeIdentity.js'
-import {
-    DEFAULT_DEVICE_LABEL_CONFIG,
-    DEFAULT_DIAGNOSTIC_CONFIG,
-    DEFAULT_LINE_OVERVIEW_CONFIG,
-    buildDiagnosticGroups,
-    normalizeDeviceLabelConfig
-} from '../runtime/uiConfig.js'
+import { useModelLibrary } from './admin/composables/useModelLibrary.js'
+import { usePlatformEditor } from './admin/composables/usePlatformEditor.js'
+import { useSiteComposer } from './admin/composables/useSiteComposer.js'
 import {
     sortByOrder,
     numberOrDefault,
     clampNumber,
     parseInstanceConfig,
     parseEditableInstanceConfig,
-    stringifyInstanceConfigForEdit,
     isAuxiliaryDeviceConfig
 } from './admin/utils/common.js'
 import {
@@ -71,7 +64,7 @@ import { isLineRailLengthAutomatic, syncLineRailLength } from '../../../shared/l
 import { canMoveLineStructure, assertLineTemplateTransition, assertLineTemplateClearance } from '../../../shared/linePlacementTemplate.mjs'
 import { simpleMotionError } from './admin/utils/mobileMotionPolicy.js'
 import { simpleMovementPayload } from './admin/utils/simpleMotionDraft.js'
-import { buildModelDisplayIds, createShortModelId } from './admin/utils/modelIds.js'
+import { buildModelDisplayIds } from './admin/utils/modelIds.js'
 import { useAppDialog } from './admin/composables/useAppDialog.js'
 import { useSystemSettings } from './admin/composables/useSystemSettings.js'
 import { useCastDevices } from './admin/composables/useCastDevices.js'
@@ -82,14 +75,14 @@ import NativeEnvironmentSettings from './admin/components/NativeEnvironmentSetti
 import FactoryLocationSettings from './admin/components/FactoryLocationSettings.vue'
 import UnifiedDashboardDesigner from './admin/components/UnifiedDashboardDesigner.vue'
 import AdminWindowChrome from './admin/components/AdminWindowChrome.vue'
-import AdminSecuritySettings from './admin/components/AdminSecuritySettings.vue'
+import ExtensionPluginsPanel from './admin/components/ExtensionPluginsPanel.vue'
+import UsersAndSecuritySettings from './admin/components/UsersAndSecuritySettings.vue'
+import UnsavedChangesBar from './admin/components/UnsavedChangesBar.vue'
 import ProjectMigrationSettings from './admin/components/ProjectMigrationSettings.vue'
 import ModelAssetTransfer from './admin/components/ModelAssetTransfer.vue'
 import PointDeviceSelect from './admin/components/PointDeviceSelect.vue'
 import DeviceModelHoverPreview from './admin/components/DeviceModelHoverPreview.vue'
 import DeviceManagementBrowser from './admin/components/DeviceManagementBrowser.vue'
-import PlatformUsersSettings from './admin/components/PlatformUsersSettings.vue'
-import AdminHelpGuide from './admin/components/AdminHelpGuide.vue'
 import MobileDeviceMotion from './admin/components/MobileDeviceMotion.vue'
 import ModelTransferSequence from './admin/components/ModelTransferSequence.vue'
 import LineEquipmentSequence from './admin/components/LineEquipmentSequence.vue'
@@ -110,10 +103,8 @@ import LoadingAlignmentDialog from './admin/components/LoadingAlignmentDialog.vu
 import GroupPortalSettings from './admin/components/GroupPortalSettings.vue'
 import LoadingExperienceSettings from './admin/components/LoadingExperienceSettings.vue'
 import { collectModelPreviewNodes, translateModelNodeName, formatModelNodeType, formatMeshCount } from './admin/utils/modelPreviewNodes.js'
-import { normalizePreviewAxis, previewMaterialEntries, restorePreviewMaterials, highlightPreviewMaterials, restorePreviewHighlight, updateModelPreviewBinding } from './admin/utils/modelPreviewEffects.js'
 import AssetHierarchyBar from './admin/components/AssetHierarchyBar.vue'
 import SimulationPointValue from './admin/components/SimulationPointValue.vue'
-import { inspectionCameraPose } from '../runtime/InspectionPreview.js'
 import inspectionConfig from '../../../shared/inspectionConfig.mjs'
 import { adminSession, adminPageCatalog, lockAdmin, refreshAdminSession, canAdminPage, canAdminApi } from '../runtime/adminSession.js'
 import { adminNavPages, adminMainTabs, adminSubpages } from '../../../shared/adminPages.mjs'
@@ -160,12 +151,24 @@ if (['points', 'point-monitor'].includes(storedAdminUiState.activeTab)) {
     storedAdminUiState.dataCenterSection = storedAdminUiState.activeTab === 'point-monitor' ? 'monitor' : storedAdminUiState.pointsSubpage || 'mapping'
     storedAdminUiState.activeTab = 'data-center'
 }
-const DATA_CENTER_SUBPAGES = computed(() => adminSubpages('data-center', adminPageCatalog.value).sort((a, b) => ['tables','sources','mapping','monitor'].indexOf(a.key) - ['tables','sources','mapping','monitor'].indexOf(b.key)))
+if (storedAdminUiState.activeTab === 'users') {
+    storedAdminUiState.activeTab = 'settings'
+    storedAdminUiState.settingsSubpage = 'security'
+}
+if (storedAdminUiState.activeTab === 'settings' && storedAdminUiState.settingsSubpage === 'data') {
+    storedAdminUiState.activeTab = 'data-center'
+    storedAdminUiState.dataCenterSection = 'collector'
+    storedAdminUiState.settingsSubpage = 'plugins'
+}
+if (storedAdminUiState.activeTab === 'settings' && storedAdminUiState.settingsSubpage === 'performance') {
+    storedAdminUiState.settingsSubpage = 'runtime'
+}
+const DATA_CENTER_SUBPAGES = computed(() => adminSubpages('data-center', adminPageCatalog.value).sort((a, b) => ['collector','sources','tables','mapping','monitor'].indexOf(a.key) - ['collector','sources','tables','mapping','monitor'].indexOf(b.key)))
 const visibleDataCenterSubpages = computed(() => DATA_CENTER_SUBPAGES.value.filter(page => page.viewPages ? page.viewPages.some(key => canAdminPage(key)) : canAdminPage(page.permissionKey)))
 const PLATFORM_SUBPAGES = computed(() => adminSubpages('platform', adminPageCatalog.value))
 const POINTS_SUBPAGES = computed(() => adminSubpages('points', adminPageCatalog.value))
 const SETTINGS_SUBPAGES = computed(() => adminSubpages('settings', adminPageCatalog.value))
-const visibleSettingsSubpages = computed(() => SETTINGS_SUBPAGES.value.filter(page => canAdminPage(page.permissionKey)))
+const visibleSettingsSubpages = computed(() => SETTINGS_SUBPAGES.value.filter(page => page.viewPages ? page.viewPages.some(key => canAdminPage(key)) : canAdminPage(page.permissionKey)))
 const visiblePlatformSubpages = computed(() => PLATFORM_SUBPAGES.value.filter(page => canAdminPage(page.permissionKey) || page.key === 'designer' && canAdminPage('platform.scene')))
 const visiblePointsSubpages = computed(() => POINTS_SUBPAGES.value.filter(page => canAdminPage(page.permissionKey)))
 function canSelectTab(key) {
@@ -221,7 +224,7 @@ async function databaseTabKey(event, index) {
 }
 
 const pointsSubpage = ref(restoreSubpage(storedAdminUiState.pointsSubpage, POINTS_SUBPAGES.value, 'mapping'))
-const dataCenterSection = ref(storedAdminUiState.dataCenterSection === 'alarms' ? 'mapping' : storedAdminUiState.dataCenterSection || 'tables')
+const dataCenterSection = ref(storedAdminUiState.dataCenterSection === 'alarms' ? 'mapping' : storedAdminUiState.dataCenterSection || 'collector')
 const dataCenterFactoryId = ref(getFactoryScope())
 const dataCenterRef = ref(null)
 const dataCenterSourceRef = ref(null)
@@ -238,7 +241,7 @@ const controlPermissionPage = computed(() => currentPermissionPage.value === 'se
 // Saved tab/focus state is navigation data, never an authorization grant.
 watch([() => adminSession.pagePermissions, adminPageCatalog], () => {
     if (!visiblePlatformSubpages.value.some(page => page.key === platformSubpage.value)) platformSubpage.value = visiblePlatformSubpages.value[0]?.key || ''
-    if (!canAdminPage(`settings.${settingsSubpage.value}`)) settingsSubpage.value = visibleSettingsSubpages.value[0]?.key || ''
+    if (!visibleSettingsSubpages.value.some(page => page.key === settingsSubpage.value)) settingsSubpage.value = visibleSettingsSubpages.value[0]?.key || ''
     if (!visiblePointsSubpages.value.some(page => page.key === pointsSubpage.value)) pointsSubpage.value = visiblePointsSubpages.value[0]?.key || ''
     if (!visibleDataCenterSubpages.value.some(page => page.key === (dataCenterSection.value === 'table-editor' ? 'tables' : dataCenterSection.value))) dataCenterSection.value = visibleDataCenterSubpages.value[0]?.key || ''
     if (!canSelectTab(activeTab.value)) activeTab.value = [...new Set([
@@ -277,8 +280,26 @@ async function selectPlatformSubpage(key) {
 }
 
 async function selectSettingsSubpage(key) {
-    if (!canAdminPage(`settings.${key}`)) return
-    settingsSubpage.value = key
+    if (key === 'data') {
+        await openDataCenterSection('collector')
+        return
+    }
+    const targetKey = key === 'performance' ? 'runtime' : key
+    if (!visibleSettingsSubpages.value.some(page => page.key === targetKey)) return
+    settingsSubpage.value = targetKey
+    await nextTick()
+    adminContentRef.value?.scrollTo({ top: 0, behavior: 'smooth' })
+}
+
+async function openSettingsSubpage(key) {
+    if (key === 'data') {
+        await openDataCenterSection('collector')
+        return
+    }
+    const targetKey = key === 'performance' ? 'runtime' : key
+    if (!visibleSettingsSubpages.value.some(page => page.key === targetKey)) return
+    settingsSubpage.value = targetKey
+    selectAdminTab('settings')
     await nextTick()
     adminContentRef.value?.scrollTo({ top: 0, behavior: 'smooth' })
 }
@@ -297,6 +318,7 @@ const navIconPaths = {
     animation: ['M8 5l11 7-11 7z', 'M4 5v14'],
     platform: ['M5 5h6v6H5z', 'M13 5h6v6h-6z', 'M5 13h6v6H5z', 'M13 13h6v6h-6z'],
     data: ['M4 7h16', 'M4 12h16', 'M4 17h16', 'M7 7v10', 'M17 7v10'],
+    collector: ['M3 12h4l2.5-6 5 12 2.5-6H21'],
     'data-tables': ['M3 4h18v16H3z', 'M3 10h18', 'M3 15h18', 'M10 10v10'],
     'data-sources': ['M4 5c0-4 16-4 16 0s-16 4-16 0', 'M4 5v6c0 4 16 4 16 0V5', 'M4 11v6c0 4 16 4 16 0v-6'],
     points: ['M5 12h4', 'M15 12h4', 'M9 12a3 3 0 1 0 6 0a3 3 0 0 0-6 0', 'M12 5V3', 'M12 21v-2'],
@@ -578,15 +600,62 @@ const qualitySelection = computed({
         if (nativeQualityState.enabled) setNativeQuality(value)
     }
 })
+const savedQualitySelection = ref('')
+const performanceDirty = computed(() => Boolean(savedQualitySelection.value && qualitySelection.value !== savedQualitySelection.value))
+const savedAutoStartEnabled = ref(null)
+const runtimeAutoStartDirty = computed(() => Boolean(runtimeSettings.auto_start_supported && savedAutoStartEnabled.value !== null && Boolean(runtimeSettings.auto_start_enabled) !== savedAutoStartEnabled.value))
+watch(() => settings.native_quality_profile, value => {
+    if (value && !savedQualitySelection.value) savedQualitySelection.value = value
+}, { immediate: true })
+watch(() => runtimeSettings.auto_start_enabled, value => {
+    if (typeof value === 'boolean' && savedAutoStartEnabled.value === null) savedAutoStartEnabled.value = value
+}, { immediate: true })
+function discardQualityChanges() {
+    if (!savedQualitySelection.value) return
+    qualitySelection.value = savedQualitySelection.value
+}
+function discardRuntimeAutoStartChanges() {
+    if (savedAutoStartEnabled.value === null) return
+    runtimeSettings.auto_start_enabled = savedAutoStartEnabled.value
+}
 async function saveSettings(pageKey) {
     // A runtime hotkey/capsule update must not manufacture an unsaved draft or
     // silently persist a viewer's override. Explicit Save retains that profile.
     if (pageKey === 'settings.performance' && nativeQualityState.enabled)
         settings.native_quality_profile = currentNativeQuality.value
-    return saveSystemSettings(pageKey)
+    const result = await saveSystemSettings(pageKey)
+    if (pageKey === 'settings.performance') savedQualitySelection.value = qualitySelection.value
+    return result
+}
+async function saveRuntimeSettingsWithTrack() {
+    const result = await saveRuntimeSettings()
+    savedAutoStartEnabled.value = Boolean(runtimeSettings.auto_start_enabled)
+    return result
+}
+const runtimeAndQualityDirty = computed(() => runtimeAutoStartDirty.value || performanceDirty.value)
+const runtimeAndQualityCanSave = computed(() => (runtimeAutoStartDirty.value && canAdminPage('settings.runtime', 'edit')) || (performanceDirty.value && canAdminPage('settings.performance', 'edit')))
+async function saveRuntimeAndQuality() {
+    if (runtimeAutoStartDirty.value && canAdminPage('settings.runtime', 'edit')) {
+        await saveRuntimeSettingsWithTrack()
+    }
+    if (performanceDirty.value && canAdminPage('settings.performance', 'edit')) {
+        await saveSettings('settings.performance')
+    }
+}
+function discardRuntimeAndQuality() {
+    if (runtimeAutoStartDirty.value) discardRuntimeAutoStartChanges()
+    if (performanceDirty.value) discardQualityChanges()
 }
 watch([activeTab, settingsSubpage], ([tab, page]) => {
-    if (tab === 'settings' && page === 'performance') queryNativeQuality()
+    if (tab === 'settings' && (page === 'performance' || page === 'runtime')) {
+        if (canAdminPage('settings.performance')) {
+            savedQualitySelection.value = qualitySelection.value
+            queryNativeQuality()
+        }
+        if (canAdminPage('settings.runtime')) {
+            savedAutoStartEnabled.value = Boolean(runtimeSettings.auto_start_enabled)
+        }
+    }
 })
 
 function isHttpDataSource(connection) {
@@ -1709,8 +1778,6 @@ let modelPreviewSource = null
 let modelPreviewModel = null
 let selectedModelObjectUrl = ''
 let modelPreviewNodeMap = new Map()
-let modelPreviewSelectionBox = null
-let modelPreviewHighlightState = null
 let modelPreviewRootObject = null
 let modelPreviewAnimationState = null
 
@@ -2040,277 +2107,114 @@ function syncModelPreviewLoop() {
 
 watch([chromeOnly, inlineProcessPreview], syncModelPreviewLoop, { flush: 'post' })
 
-function disposeModelPreview(options = {}) {
-    modelPreviewSource = null
-    modelFullscreen.exit()
-    clearModelPreviewAnimation()
-    restorePreviewHighlight(modelPreviewHighlightState)
-    if (modelPreviewRuntime) {
-        modelPreviewRuntime.probe.abort()
-        modelPreviewRuntime.loop.dispose()
-        modelPreviewRuntime.resizeObserver?.disconnect?.()
-        modelPreviewRuntime.controls?.dispose?.()
-        disposeSceneObject(modelPreviewRuntime.scene)
-        modelPreviewRuntime.renderer?.dispose?.()
-        modelPreviewRuntime.renderer?.forceContextLoss?.()
-        const canvas = modelPreviewRuntime.renderer?.domElement
-        if (canvas?.parentNode) canvas.parentNode.removeChild(canvas)
-        modelPreviewRuntime = null
-    }
-    isModelPreviewActive.value = false
-    modelPreviewNodes.value = []
-    if (options.revokeObjectUrl && selectedModelObjectUrl) {
-        URL.revokeObjectURL(selectedModelObjectUrl)
-        selectedModelObjectUrl = ''
-    }
-    modelPreviewNodeMap = new Map()
-    modelPreviewSelectionBox = null
-    modelPreviewHighlightState = null
-    modelPreviewRootObject = null
-    previewModelBindingIndex.value = -1
-}
+const modelLibrary = useModelLibrary({
+    models,
+    activeTab,
+    modelLibraryStep,
+    selectedPreviewModelId,
+    selectedModelFile,
+    modelPreviewStatus,
+    modelPreviewError,
+    modelUploading,
+    modelNameSaving,
+    isModelPreviewActive,
+    modelImportForm,
+    modelPreviewNodes,
+    modelPartBindings,
+    savedModelEditorSnapshot,
+    modelInspection,
+    modelInspectionDirty,
+    selectedModelNodePath,
+    selectedModelBindingIndex,
+    previewModelBindingIndex,
+    canPreviewDoorEndpoints,
+    motionBindingPage,
+    motionBindingPageSize,
+    motionBindingSearch,
+    motionInlineProcess,
+    canPreviewCleanerProcesses,
+    cleanerProcessActions,
+    cadPreviewActions,
+    modelBindingSaving,
+    modelBindingStatus,
+    modelBindingForm,
+    modelPlacementDraft,
+    modelPlacementSaving,
+    modelFileInputRef,
+    modelPlacementMenuRef,
+    activePreviewModel,
+    modelAssetLocked,
+    modelLevelLabels,
+    modelFullscreen,
+    adminApi,
+    canAdminPage,
+    alert,
+    confirm,
+    snapshotJson,
+    manualDisassemblyPage,
+    createDefaultModelMetadata,
+    defaultModelMetadataText,
+    parseModelMetadata,
+    normalizeModelInspection,
+    loadModelInspectionState,
+    resolveModelBindingTarget,
+    isEnvironmentModel,
+    modelLibraryStepRequiresModel,
+    formatModelBindingPartName,
+    getModelBindingPreviewLabel,
+    loadModels,
+    renderSelectedModelPreview,
+    previewExistingModel,
+    getPreviewRuntime: () => modelPreviewRuntime,
+    setPreviewRuntime: value => { modelPreviewRuntime = value },
+    getPreviewSource: () => modelPreviewSource,
+    setPreviewSource: value => { modelPreviewSource = value },
+    getPreviewModel: () => modelPreviewModel,
+    setPreviewModel: value => { modelPreviewModel = value },
+    getSelectedModelObjectUrl: () => selectedModelObjectUrl,
+    setSelectedModelObjectUrl: value => { selectedModelObjectUrl = value },
+    getPreviewNodeMap: () => modelPreviewNodeMap,
+    setPreviewNodeMap: value => { modelPreviewNodeMap = value },
+    getPreviewRootObject: () => modelPreviewRootObject,
+    setPreviewRootObject: value => { modelPreviewRootObject = value },
+    getPreviewAnimationState: () => modelPreviewAnimationState,
+    setPreviewAnimationState: value => { modelPreviewAnimationState = value }
+})
 
-function fitPreviewCamera(camera, controls, object, box) {
-    if (box.isEmpty()) {
-        camera.position.set(4, 3, 6)
-        controls.target.set(0, 0, 0)
-        controls.update()
-        return
-    }
-
-    const center = box.getCenter(new THREE.Vector3())
-    const size = box.getSize(new THREE.Vector3())
-    const maxDim = Math.max(size.x, size.y, size.z, 1)
-    if (activeTab.value === 'model-animations') {
-        object.updateMatrixWorld(true)
-        const localBounds = box.clone().applyMatrix4(object.matrixWorld.clone().invert())
-        const cameraConfig = parseModelMetadata(activePreviewModel.value).inspection?.solid?.camera || { distance_scale: 1.02 }
-        const pose = inspectionCameraPose(camera, localBounds, cameraConfig, object.matrixWorld)
-        camera.near = Math.max(0.001, maxDim / 1000)
-        camera.far = Math.max(1000, maxDim * 100)
-        camera.position.copy(pose.position)
-        controls.target.copy(pose.target)
-        camera.lookAt(pose.target)
-        camera.updateProjectionMatrix()
-        controls.update()
-        return
-    }
-    const distance = maxDim * 1.75
-    camera.near = Math.max(0.01, maxDim / 100)
-    camera.far = Math.max(1000, maxDim * 20)
-    camera.position.set(center.x + distance * 0.72, center.y + distance * 0.58, center.z + distance)
-    camera.lookAt(center)
-    camera.updateProjectionMatrix()
-    controls.target.copy(center)
-    controls.update()
-}
-
-function clearModelPreviewSelectionBox() {
-    if (!modelPreviewSelectionBox || !modelPreviewRuntime?.scene) return
-    modelPreviewRuntime.scene.remove(modelPreviewSelectionBox)
-    modelPreviewSelectionBox.geometry?.dispose?.()
-    modelPreviewSelectionBox.material?.dispose?.()
-    modelPreviewSelectionBox = null
-}
-
-function updateModelInspectionDraft(value) {
-    for (const key of Object.keys(modelInspection)) if (!(key in value)) delete modelInspection[key]
-    Object.assign(modelInspection, value)
-}
-
-function clearModelPreviewAnimation() {
-    if (!modelPreviewAnimationState) return
-    for (const { target, basePosition, baseRotation, baseVisible, materials } of modelPreviewAnimationState.entries) {
-        if (target) {
-            target.position.copy(basePosition)
-            target.rotation.copy(baseRotation)
-            target.visible = baseVisible
-        }
-        restorePreviewMaterials(materials)
-    }
-    modelPreviewAnimationState = null
-}
-
-function startModelPreviewAnimation(binding, target) {
-    clearModelPreviewAnimation()
-    if (!binding || !target) return
-    // Door mechanisms share one PLC signal. Preview their individual bindings
-    // together, just as the native runtime does, instead of moving only a plate.
-    const linked = binding.source_group === 'doors' && ['translate', 'rotate_angle'].includes(binding.action)
-        ? modelPartBindings.value.filter(item => item.source_group === binding.source_group && item.source_key === binding.source_key
-            && ['translate', 'rotate_angle'].includes(item.action)) : []
-    const entries = (linked.length ? linked : [binding]).map(item => {
-        const node = item === binding ? target : resolveModelBindingTarget(item)
-        if (!node) return null
-        return { binding: normalizeModelBinding(item), target: node, axis: normalizePreviewAxis(item.axis),
-            basePosition: node.position.clone(), baseRotation: node.rotation.clone(), baseVisible: node.visible,
-            materials: previewMaterialEntries(node), elapsed: 0 }
-    }).filter(Boolean)
-    modelPreviewAnimationState = { entries, endpoint: null }
-}
-
-function updateModelPreviewAnimation(delta) {
-    if (!modelPreviewAnimationState) return
-    for (const state of modelPreviewAnimationState.entries) updateModelPreviewBinding(state, delta, modelPreviewAnimationState.endpoint)
-    modelPreviewSelectionBox?.update()
-}
-
-function previewDoorEndpoint(open) {
-    if (!canPreviewDoorEndpoints.value) return
-    previewModelBinding(previewModelBindingIndex.value)
-    if (!modelPreviewAnimationState) return
-    modelPreviewAnimationState.endpoint = open ? 1 : 0
-    updateModelPreviewAnimation(0)
-    const target = resolveModelBindingTarget(modelPartBindings.value[previewModelBindingIndex.value])
-    if (target) focusPreviewCameraOnNode(target)
-    modelBindingStatus.value = open ? '开门到位：门板让开炉门口，联动机构同步就位' : '关门到位：门板覆盖炉门口，联动机构同步就位'
-}
-
-function focusPreviewCameraOnNode(target) {
-    if (!target || !modelPreviewRuntime?.camera || !modelPreviewRuntime?.controls) return
-    const targetBox = new THREE.Box3().setFromObject(target)
-    if (targetBox.isEmpty()) return
-
-    const rootBox = modelPreviewRootObject ? new THREE.Box3().setFromObject(modelPreviewRootObject) : targetBox
-    const targetCenter = targetBox.getCenter(new THREE.Vector3())
-    const targetSize = targetBox.getSize(new THREE.Vector3())
-    const rootSize = rootBox.getSize(new THREE.Vector3())
-    const targetDim = Math.max(targetSize.x, targetSize.y, targetSize.z, 0.08)
-    const rootDim = Math.max(rootSize.x, rootSize.y, rootSize.z, targetDim)
-    const distance = Math.max(targetDim * 4.2, rootDim * 0.18)
-
-    const camera = modelPreviewRuntime.camera
-    const controls = modelPreviewRuntime.controls
-    const currentDirection = camera.position.clone().sub(controls.target)
-    if (currentDirection.lengthSq() < 0.001) currentDirection.set(0.8, 0.55, 1)
-    currentDirection.normalize()
-    camera.near = Math.max(0.01, targetDim / 100)
-    camera.far = Math.max(1000, rootDim * 20)
-    camera.position.copy(targetCenter).add(currentDirection.multiplyScalar(distance))
-    camera.lookAt(targetCenter)
-    camera.updateProjectionMatrix()
-    controls.target.copy(targetCenter)
-    controls.update()
-}
-
-function findPreviewNodePathByTarget(target) {
-    for (const [path, object] of modelPreviewNodeMap.entries()) {
-        if (object === target) return path
-    }
-    return ''
-}
-
-function highlightPreviewTarget(target, path = findPreviewNodePathByTarget(target)) {
-    selectedModelNodePath.value = path
-    clearModelPreviewAnimation()
-    clearModelPreviewSelectionBox()
-    restorePreviewHighlight(modelPreviewHighlightState)
-    modelPreviewHighlightState = null
-    if (!target || !modelPreviewRuntime?.scene) return
-    if (modelPreviewRuntime.controls) modelPreviewRuntime.controls.autoRotate = false
-    modelPreviewHighlightState = highlightPreviewMaterials(modelPreviewRootObject, target)
-    modelPreviewSelectionBox = new THREE.BoxHelper(target, 0xffb000)
-    modelPreviewSelectionBox.name = 'model_preview_selected_part'
-    modelPreviewRuntime.scene.add(modelPreviewSelectionBox)
-    focusPreviewCameraOnNode(target)
-}
-
-function createModelPreviewRuntime(container) {
-    const rect = container.getBoundingClientRect()
-    const width = Math.max(1, Math.round(rect.width || 420))
-    const height = Math.max(1, Math.round(rect.height || 320))
-    const scene = new THREE.Scene()
-    scene.background = new THREE.Color(0xf3f4f5)
-
-    const camera = new THREE.PerspectiveCamera(45, width / height, 0.1, 2000)
-    camera.position.set(4, 3, 6)
-
-    const renderer = new THREE.WebGLRenderer({
-        antialias: true,
-        powerPreference: 'high-performance'
-    })
-    renderer.setSize(width, height)
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.25))
-    renderer.outputColorSpace = THREE.SRGBColorSpace
-    renderer.domElement.className = 'model-preview-canvas'
-    container.appendChild(renderer.domElement)
-
-    const controls = new OrbitControls(camera, renderer.domElement)
-    controls.enableDamping = true
-    controls.dampingFactor = 0.08
-    controls.autoRotate = activeTab.value !== 'model-animations'
-    controls.autoRotateSpeed = 0.7
-
-    scene.add(new THREE.HemisphereLight(0xffffff, 0x7d8582, 1.45))
-    const keyLight = new THREE.DirectionalLight(0xffffff, 2.1)
-    keyLight.position.set(6, 9, 7)
-    scene.add(keyLight)
-    const fillLight = new THREE.DirectionalLight(0xfff0d6, 0.75)
-    fillLight.position.set(-7, 4, -5)
-    scene.add(fillLight)
-
-    const grid = new THREE.GridHelper(10, 10, 0xb6bec1, 0xd5dadc)
-    grid.position.y = -0.01
-    scene.add(grid)
-
-    const runtime = {
-        scene,
-        camera,
-        renderer,
-        controls,
-        probe: new AbortController(),
-        resizeObserver: null,
-        lastFrameTime: performance.now()
-    }
-    runtime.loop = createRenderLoop(() => {
-        const now = performance.now()
-        const delta = Math.min((now - runtime.lastFrameTime) / 1000, 0.1)
-        runtime.lastFrameTime = now
-        updateModelPreviewAnimation(delta)
-        controls.update()
-        renderer.render(scene, camera)
-    })
-
-    if (typeof ResizeObserver !== 'undefined') {
-        runtime.resizeObserver = new ResizeObserver(() => {
-            if (modelPreviewRuntime !== runtime) return
-            const nextRect = container.getBoundingClientRect()
-            const nextWidth = Math.max(1, Math.round(nextRect.width || width))
-            const nextHeight = Math.max(1, Math.round(nextRect.height || height))
-            camera.aspect = nextWidth / nextHeight
-            camera.updateProjectionMatrix()
-            renderer.setSize(nextWidth, nextHeight)
-        })
-        runtime.resizeObserver.observe(container)
-    }
-
-    return runtime
-}
-
-function buildModelPreviewError(error, source, diagnostic = null) {
-    const reason = String(diagnostic?.reason || error?.message || error || '未知模型加载错误')
-        .replace(/^Error:\s*/i, '')
-    return {
-        model: diagnostic?.modelName || source?.label || '未命名模型',
-        modelId: diagnostic?.modelId || '',
-        reason,
-        url: diagnostic?.url || source?.url || ''
-    }
-}
-
-async function probeModelPreviewResource(url, signal) {
-    if (!/^https?:\/\//i.test(String(url || ''))) return
-    try {
-        const response = await fetch(url, { method: 'HEAD', cache: 'no-store', signal })
-        if (response.status === 405) return
-        if (!response.ok) {
-            throw new Error(`模型资源请求失败：HTTP ${response.status}${response.statusText ? ` ${response.statusText}` : ''}`)
-        }
-    } catch (error) {
-        if (String(error?.message || '').startsWith('模型资源请求失败')) throw error
-        throw new Error(`模型资源无法访问：${error?.message || error}`)
-    }
-}
+const {
+    modelPlacementFeedback,
+    disposeModelPreview,
+    fitPreviewCamera,
+    clearModelPreviewSelectionBox,
+    updateModelInspectionDraft,
+    clearModelPreviewAnimation,
+    startModelPreviewAnimation,
+    updateModelPreviewAnimation,
+    previewDoorEndpoint,
+    focusPreviewCameraOnNode,
+    findPreviewNodePathByTarget,
+    highlightPreviewTarget,
+    createModelPreviewRuntime,
+    buildModelPreviewError,
+    probeModelPreviewResource,
+    getModelBindingSignature,
+    dedupeModelBindings,
+    upsertModelBinding,
+    resetModelBindingForm,
+    loadModelBindingState,
+    modelEditorSnapshot,
+    previewModelBinding,
+    saveModelBindingDraft,
+    saveModelPartBindings,
+    resetModelImportForm,
+    selectModelFile,
+    clearSelectedModelFile,
+    applyModelName,
+    openModelPlacementMenu,
+    openModelMenuFromKeyboard,
+    saveModelPlacement,
+    deleteModel
+} = modelLibrary
 
 async function renderModelPreview(source) {
     modelPreviewSource = source
@@ -2441,235 +2345,7 @@ function buildCurrentModelMetadata(model) {
 }
 
 function normalizeModelBinding(binding = {}) {
-    return {
-        id: binding.id || `binding_${Date.now()}_${Math.random().toString(16).slice(2)}`,
-        name: binding.name || '',
-        node_path: binding.node_path || '',
-        node_name: binding.node_name || '',
-        source_group: binding.source_group || binding.category || 'analog',
-        source_key: binding.source_key || binding.value_role || binding.key || '',
-        action: binding.action || 'rotate_speed',
-        axis: binding.axis || 'y',
-        input_min: Number(binding.input_min ?? 0),
-        input_max: Number(binding.input_max ?? 100),
-        output_min: Number(binding.output_min ?? 0),
-        output_max: Number(binding.output_max ?? 90),
-        speed_factor: Number(binding.speed_factor ?? 0.10472),
-        transition_duration: Math.max(0, Math.min(60, Number(binding.transition_duration ?? 0) || 0)),
-        on_color: binding.on_color || '#00ff88',
-        off_color: binding.off_color || '#666666',
-        invert: !!binding.invert
-    }
-}
-
-function getModelBindingSignature(binding = {}) {
-    const normalized = normalizeModelBinding(binding)
-    const nodeIdentity = String(normalized.node_path || normalized.node_name || '').trim()
-    const sourceIdentity = `${normalized.source_group}.${normalized.source_key}`.trim()
-    if (!nodeIdentity || !normalized.source_key) return ''
-    return [
-        nodeIdentity,
-        sourceIdentity,
-        normalized.action,
-        normalized.axis
-    ].join('|').toLowerCase()
-}
-
-function dedupeModelBindings(bindings = []) {
-    const result = []
-    const indexBySignature = new Map()
-    bindings.map(normalizeModelBinding).forEach((binding) => {
-        const signature = getModelBindingSignature(binding)
-        if (!signature) {
-            result.push(binding)
-            return
-        }
-        if (indexBySignature.has(signature)) {
-            result[indexBySignature.get(signature)] = binding
-            return
-        }
-        indexBySignature.set(signature, result.length)
-        result.push(binding)
-    })
-    return result
-}
-
-function upsertModelBinding(binding, editingIndex = -1) {
-    const signature = getModelBindingSignature(binding)
-    let duplicateCount = 0
-    const nextBindings = modelPartBindings.value
-        .map(normalizeModelBinding)
-        .filter((item, index) => {
-            if (index === editingIndex) return false
-            if (signature && getModelBindingSignature(item) === signature) {
-                duplicateCount += 1
-                return false
-            }
-            return true
-        })
-    nextBindings.push(binding)
-    modelPartBindings.value = dedupeModelBindings(nextBindings)
-    return duplicateCount
-}
-
-function resetModelBindingForm() {
-    Object.assign(modelBindingForm, normalizeModelBinding({
-        id: '',
-        name: '',
-        node_path: selectedModelNodePath.value || '',
-        source_group: 'analog',
-        source_key: '',
-        action: 'rotate_speed',
-        transition_duration: 1.5,
-        axis: 'y'
-    }))
-    selectedModelBindingIndex.value = -1
-}
-
-function loadModelBindingState(model) {
-    motionBindingSearch.value = ''
-    motionBindingPage.value = 1
-    loadModelInspectionState(model)
-    const metadata = parseModelMetadata(model)
-    const rawBindings = Array.isArray(metadata.partBindings)
-        ? metadata.partBindings.map(normalizeModelBinding)
-        : []
-    modelPartBindings.value = dedupeModelBindings(rawBindings)
-    selectedModelNodePath.value = ''
-    modelBindingStatus.value = model?.file_path
-        ? `已读取 ${modelPartBindings.value.length} 条部位绑定${rawBindings.length !== modelPartBindings.value.length ? `，已合并 ${rawBindings.length - modelPartBindings.value.length} 条重复绑定` : ''}`
-        : '请先导入模型文件'
-    resetModelBindingForm()
-    savedModelEditorSnapshot.value = modelEditorSnapshot()
-}
-
-function modelEditorSnapshot() {
-    return snapshotJson({ inspection: modelInspection, partBindings: modelPartBindings.value })
-}
-
-function previewModelBinding(index) {
-    motionInlineProcess.value = ''
-    const binding = modelPartBindings.value[index]
-    if (!binding) return
-    const normalized = normalizeModelBinding(binding)
-    const target = resolveModelBindingTarget(normalized)
-    previewModelBindingIndex.value = index
-
-    if (!target) {
-        clearModelPreviewAnimation()
-        modelBindingStatus.value = `无法预览「${formatModelBindingPartName(normalized)}」：模型节点未解析到，请检查节点路径或节点名称`
-        return
-    }
-
-    highlightPreviewTarget(target)
-    startModelPreviewAnimation(normalized, target)
-    modelBindingStatus.value = `正在预览「${formatModelBindingPartName(normalized)}」：${getModelBindingPreviewLabel(normalized)}`
-}
-
-function saveModelBindingDraft() {
-    if (!modelBindingForm.node_path) return alert('请先选择模型部位节点')
-    if (!modelBindingForm.source_key) return alert('请填写点位字段，例如 rear_fan_rpm / front_door_open / valve_1_flow')
-
-    const binding = normalizeModelBinding({
-        ...modelBindingForm,
-        id: modelBindingForm.id || `binding_${Date.now()}`
-    })
-    const duplicateCount = upsertModelBinding(binding, selectedModelBindingIndex.value)
-    modelBindingStatus.value = duplicateCount
-        ? `绑定已更新，并合并 ${duplicateCount} 条重复项，保存后生效`
-        : (selectedModelBindingIndex.value >= 0 ? '绑定已更新，保存后生效' : '绑定已加入，保存后生效')
-    resetModelBindingForm()
-    if (activeTab.value === 'model-animations') {
-        motionBindingSearch.value = ''
-        nextTick(() => {
-            const index = modelPartBindings.value.findIndex(item => item.id === binding.id)
-            if (index >= 0) motionBindingPage.value = Math.floor((index + (canPreviewCleanerProcesses.value ? cleanerProcessActions.length : 0) + cadPreviewActions.value.length) / motionBindingPageSize) + 1
-        })
-    }
-}
-
-async function saveModelPartBindings(options = {}) {
-    const model = activePreviewModel.value
-    const showAlert = options.showAlert !== false
-    if (!model?.id || !canEditModelBindings.value) return false
-
-    modelBindingSaving.value = true
-    modelBindingStatus.value = '正在保存部位绑定...'
-    try {
-        modelPartBindings.value = dedupeModelBindings(modelPartBindings.value)
-        const successMessage = options.successMessage || `已保存 ${modelPartBindings.value.length} 条部位绑定`
-        const result = await adminApi.saveModelBindings(model.id, {
-            partBindings: modelPartBindings.value,
-            expectedBindings: parseModelMetadata(model).partBindings || []
-        })
-        if (result?.error || !result?.success) throw new Error(result?.error || '后端没有返回成功状态')
-        models.value = models.value.map(item => item.id === model.id ? result.model : item)
-        modelPreviewModel = result.model
-        modelPartBindings.value = dedupeModelBindings(parseModelMetadata(result.model).partBindings || [])
-        savedModelEditorSnapshot.value = snapshotJson({
-            ...JSON.parse(savedModelEditorSnapshot.value || '{}'), partBindings: modelPartBindings.value
-        })
-        modelBindingStatus.value = successMessage
-        if (showAlert) await alert(successMessage, { title: '保存成功', type: 'success' })
-        return true
-    } catch (e) {
-        const message = `保存失败：${e.message || e}`
-        modelBindingStatus.value = message
-        if (showAlert) await alert(message, { title: '保存失败', type: 'danger' })
-        return false
-    } finally {
-        modelBindingSaving.value = false
-    }
-}
-
-function resetModelImportForm(file) {
-    const modelId = createShortModelId(models.value.map(model => model.id))
-    modelImportForm.id = modelId
-    modelImportForm.name = file.name.replace(/\.[^.]+$/, '')
-    modelImportForm.placement_level = 'device'
-    modelImportForm.default_scale = 1
-    const metadata = createDefaultModelMetadata()
-    Object.assign(modelInspection, normalizeModelInspection(metadata.inspection))
-    modelImportForm.metadata = JSON.stringify(metadata, null, 2)
-}
-
-async function selectModelFile(event) {
-    if (modelAssetLocked.value || !await manualDisassemblyPage.canLeave()) { event.target.value = ''; return }
-    if (!canAdminPage('models', 'edit') || modelUploading.value || modelNameSaving.value) { event.target.value = ''; return }
-    const file = event.target.files[0]
-    if (!file) return
-    if (modelBindingSaving.value) { modelBindingStatus.value = '正在保存模型，请等待保存完成再切换文件。'; event.target.value = ''; return }
-    if (modelInspectionDirty.value && !(await confirm('当前模型有未保存的拆解编排。选择新文件会丢弃这些拆解更改，是否继续？'))) { event.target.value = ''; return }
-    modelLibraryStep.value = 'library'
-    selectedPreviewModelId.value = ''
-    modelPreviewModel = null
-    modelPartBindings.value = []
-    modelBindingStatus.value = '待上传模型可先预览节点，上传入库后再保存部位绑定'
-    resetModelBindingForm()
-    selectedModelFile.value = file
-    resetModelImportForm(file)
-    if (selectedModelObjectUrl) URL.revokeObjectURL(selectedModelObjectUrl)
-    selectedModelObjectUrl = URL.createObjectURL(file)
-    await renderSelectedModelPreview()
-}
-
-function clearSelectedModelFile() {
-    selectedModelFile.value = null
-    selectedPreviewModelId.value = ''
-    modelPreviewModel = null
-    modelPartBindings.value = []
-    modelBindingStatus.value = ''
-    resetModelBindingForm()
-    modelImportForm.id = ''
-    modelImportForm.name = ''
-    modelImportForm.placement_level = 'device'
-    modelImportForm.default_scale = 1
-    modelImportForm.metadata = defaultModelMetadataText()
-    if (modelFileInputRef.value) modelFileInputRef.value.value = ''
-    disposeModelPreview({ revokeObjectUrl: true })
-    modelPreviewError.value = null
-    modelPreviewStatus.value = '选择模型文件后在这里预览'
-    modelPreviewSource = null
+    return modelLibrary.normalizeModelBinding(binding)
 }
 
 async function uploadModel() {
@@ -2810,571 +2486,68 @@ async function confirmDeviceLoadingPorts(message, options) {
     }
 }
 
-function applyModelName({ id, name }) {
-    const model = models.value.find(row => row.id === id)
-    const previousName = model?.name || id
-    if (model) model.name = name
-    if (modelPreviewModel?.id === id) modelPreviewModel.name = name
-    if (selectedPreviewModelId.value === id) {
-        if (modelPreviewSource) modelPreviewSource.label = name
-        modelPreviewStatus.value = modelPreviewStatus.value.replace(`预览：${previousName}`, `预览：${name}`)
-    }
-}
-
-async function openModelPlacementMenu(model, event) {
-    if (event.target?.closest?.('input, textarea, select, [contenteditable="true"]')) return
-    if (!canAdminPage('models', 'edit') || modelPlacementSaving.value || modelNameSaving.value || modelUploading.value || modelBindingSaving.value) return
-    event.preventDefault()
-    const point = { clientX: event.clientX, clientY: event.clientY }
-    event.currentTarget?.focus?.({ preventScroll: true })
-    const pending = previewExistingModel(model)
-    await nextTick()
-    if (selectedPreviewModelId.value !== model.id) await pending
-    if (selectedPreviewModelId.value === model.id) modelPlacementMenuRef.value?.open?.(model, point)
-}
-function openModelMenuFromKeyboard(model, event) {
-    if (event.key !== 'ContextMenu' && !(event.key === 'F10' && event.shiftKey)) return
-    const box = event.currentTarget.getBoundingClientRect()
-    openModelPlacementMenu(model, { clientX: box.left + 30, clientY: box.top + box.height, currentTarget: event.currentTarget, preventDefault: () => event.preventDefault() })
-}
-const modelPlacementFeedback = ref('')
-async function saveModelPlacement({ id, level }) {
-    const model = models.value.find(row => row.id === id)
-    if (!canAdminPage('models', 'edit') || !model || modelPlacementSaving.value || modelNameSaving.value || modelBindingSaving.value || modelUploading.value || !modelLevelLabels[level]) return
-    if (isEnvironmentModel(model) && level !== 'factory') return alert('工厂环境模型只能归类为工厂级。')
-    if (level === (model.placement_level || 'device')) return
-    if (model.factory_id === null && !await confirm('这是集团共享模型，调整适用层级会影响所有工厂。确定继续吗？')) return
-    modelPlacementSaving.value = true
-    modelPlacementFeedback.value = '正在保存层级…'
-    try {
-        const result = await adminApi.updateModel(id, { placement_level: level })
-        if (result?.error || !result?.success) throw new Error(result?.error || '后端未确认层级保存')
-        model.placement_level = result.model?.placement_level || level
-        if (selectedPreviewModelId.value === id) modelPlacementDraft.value = model.placement_level
-        modelPlacementFeedback.value = `已改为${modelLevelLabels[model.placement_level]}级`
-    } catch (error) {
-        modelPlacementFeedback.value = ''
-        await alert(error.message || '保存失败', { title: '模型层级保存失败', type: 'danger' })
-    } finally { modelPlacementSaving.value = false }
-}
-
-async function deleteModel(id) {
-    const target = models.value.find(model => model.id === id) || { id }
-    const targetName = target.name || target.id
-    if (!(await confirm(`确定删除模型「${targetName}」？\n\n如果已有设备正在使用此模型，系统会拒绝删除。`))) return
-
-    try {
-        const result = await adminApi.deleteModel(id)
-        if (result?.error) throw new Error(result.error)
-
-        if (selectedPreviewModelId.value === id) {
-            selectedPreviewModelId.value = ''
-            modelPreviewModel = null
-            modelPartBindings.value = []
-            resetModelBindingForm()
-            disposeModelPreview({ revokeObjectUrl: true })
-            modelPreviewError.value = null
-            if (modelLibraryStepRequiresModel(modelLibraryStep.value)) modelLibraryStep.value = 'library'
-        }
-
-        await loadModels()
-        modelPreviewStatus.value = result?.fileDeleted
-            ? `已删除模型和文件：${targetName}`
-            : `已删除模型记录：${targetName}`
-        modelBindingStatus.value = modelPreviewStatus.value
-        await alert(modelPreviewStatus.value, { title: '删除成功', type: 'success' })
-    } catch (e) {
-        const message = `删除失败：${e.message || e}`
-        modelPreviewStatus.value = message
-        modelBindingStatus.value = message
-        alert(message)
-    }
-}
-
 // ============ 现场编排器 ============
-const platform = ref({ scenes: [], widgets: [], activeScene: null, activeProject: null })
-const savedSceneSnapshot = ref('')
-const savedWidgetSnapshots = ref({})
-const selectedWidgetPreviewId = ref(storedAdminUiState.selectedWidgetPreviewId || '')
-const widgetPreviewHover = reactive({
-    visible: false,
-    id: '',
-    x: 0,
-    y: 0
+const {
+    platform,
+    savedSceneSnapshot,
+    savedWidgetSnapshots,
+    selectedWidgetPreviewId,
+    widgetPreviewHover,
+    widgetTypeOptions,
+    showCreateWidgetModal,
+    newWidget,
+    openCreateWidgetModal,
+    handleCreateWidgetSubmit,
+    formatJsonForEditor,
+    parseJsonText,
+    safeParseJsonText,
+    isEmptyJson,
+    getWidgetDefaultConfig,
+    getWidgetDefaultBinding,
+    normalizeWidgetEditor,
+    widgetPreviewMetrics,
+    widgetPreviewDeviceData,
+    widgetPreviewEvents,
+    widgetPreviewTrendPoints,
+    previewableWidgetTypes,
+    standalonePreviewWidgetTypes,
+    widgetTypeLabelMap,
+    widgetPreviewGrid,
+    livePreviewWidgets,
+    dashboardPreviewWidgets,
+    hoveredPreviewWidget,
+    widgetPreviewPopoverStyle,
+    widgetPreviewDiagnosticGroups,
+    getAdminWidgetGridStyle,
+    selectWidgetPreview,
+    moveWidgetPreviewPopover,
+    showWidgetPreview,
+    hideWidgetPreview,
+    shouldSuppressWidgetPreview,
+    isDashboardGridPreview,
+    getWidgetFocusCanvasStyle,
+    getWidgetPreviewModeLabel,
+    formatPreviewTemplate,
+    getDeviceLabelPreviewConfig,
+    getDeviceLabelPreviewTitle,
+    getDeviceLabelPreviewStyle,
+    getWidgetPlacementText,
+    getWidgetPreviewDescription,
+    applyWidgetDefaults,
+    applyNewWidgetDefaults,
+    loadPlatform,
+    saveActiveScene,
+    saveWidget,
+    createWidget,
+    deleteWidget
+} = usePlatformEditor({
+    storedAdminUiState,
+    adminApi,
+    alert,
+    confirm,
+    snapshotJson,
+    clampNumber
 })
-const widgetTypeOptions = [
-    { value: 'navigation', label: '导航' },
-    { value: 'metrics', label: '指标' },
-    { value: 'trend', label: '趋势' },
-    { value: 'alarm_list', label: '报警列表' },
-    { value: 'marquee', label: '跑马灯' },
-    { value: 'text', label: '文本' },
-    { value: 'device_label', label: '设备浮标配置' },
-    { value: 'diagnostics', label: '诊断面板配置' },
-    { value: 'line_overview_cards', label: '产线设备卡片配置' }
-]
-const showCreateWidgetModal = ref(false)
-const newWidget = reactive({
-    id: '',
-    widget_type: 'text',
-    title: '自定义文本',
-    x: 8,
-    y: 1,
-    w: 6,
-    h: 2,
-    sort_order: 10,
-    visible: true,
-    configText: '{\n  "text": "现场提示 {value}",\n  "tone": "normal"\n}',
-    bindingText: '{\n  "path": "metrics.current_output"\n}'
-})
-
-function openCreateWidgetModal() {
-    newWidget.widget_type = 'text'
-    newWidget.id = `widget_${Date.now().toString(36)}`
-    newWidget.title = '自定义组件'
-    newWidget.x = 8
-    newWidget.y = 1
-    newWidget.w = 6
-    newWidget.h = 2
-    newWidget.sort_order = (platform.value.widgets?.length || 0) + 1
-    newWidget.visible = true
-    applyNewWidgetDefaults()
-    showCreateWidgetModal.value = true
-}
-
-async function handleCreateWidgetSubmit() {
-    await createWidget()
-    showCreateWidgetModal.value = false
-}
-
-function formatJsonForEditor(value) {
-    return JSON.stringify(value || {}, null, 2)
-}
-
-function parseJsonText(value) {
-    if (!value) return {}
-    if (typeof value === 'object') return value
-    return JSON.parse(value)
-}
-
-function safeParseJsonText(value, fallback = {}) {
-    try {
-        return parseJsonText(value || '{}')
-    } catch (e) {
-        return fallback
-    }
-}
-
-function isEmptyJson(value) {
-    try {
-        const parsed = parseJsonText(value)
-        return !parsed || (typeof parsed === 'object' && !Array.isArray(parsed) && Object.keys(parsed).length === 0)
-    } catch (e) {
-        return false
-    }
-}
-
-function getWidgetDefaultConfig(type) {
-    const presets = {
-        navigation: { mode: 'hierarchy' },
-        metrics: {
-            chart: 'oee',
-            chartLabel: 'OEE',
-            chartPath: 'metrics.overall_oee',
-            items: [
-                { label: '今日产出', path: 'metrics.current_output' },
-                { label: '完成进度', path: 'metrics.progress_percent', unit: '%' },
-                { label: '能耗估算', path: 'metrics.energy_consumption' },
-                { label: '在线设备', path: 'metrics.online_devices', suffixPath: 'metrics.total_devices', separator: '/' }
-            ]
-        },
-        trend: { seriesName: '平均温度', timeField: 'time', valueField: 'value', lineColor: '#f0b35a' },
-        alarm_list: { limit: 5 },
-        marquee: { speed: 30, limit: 20, eventWindowHours: 24 },
-        text: { text: '现场提示 {value}', tone: 'normal' },
-        device_label: DEFAULT_DEVICE_LABEL_CONFIG,
-        diagnostics: DEFAULT_DIAGNOSTIC_CONFIG,
-        line_overview_cards: DEFAULT_LINE_OVERVIEW_CONFIG
-    }
-    return presets[type] || {}
-}
-
-function getWidgetDefaultBinding(type) {
-    const presets = {
-        navigation: { source: 'workshops' },
-        metrics: { source: 'metrics' },
-        trend: { source: 'trendPoints' },
-        alarm_list: { source: 'events' },
-        marquee: { source: 'events' },
-        text: { path: 'metrics.current_output' },
-        device_label: {},
-        diagnostics: {},
-        line_overview_cards: {}
-    }
-    return presets[type] || {}
-}
-
-function normalizeWidgetEditor(widget) {
-    const config = {
-        ...getWidgetDefaultConfig(widget.widget_type),
-        ...(parseJsonText(widget.config || {}) || {})
-    }
-    const binding = {
-        ...getWidgetDefaultBinding(widget.widget_type),
-        ...(isEmptyJson(widget.binding) ? {} : (parseJsonText(widget.binding || {}) || {}))
-    }
-    return {
-        ...widget,
-        visible: !!widget.visible,
-        configText: formatJsonForEditor(config),
-        bindingText: formatJsonForEditor(binding)
-    }
-}
-
-const widgetPreviewMetrics = reactive({
-    current_output: null, daily_target: null, overall_oee: null, energy_consumption: null,
-    online_devices: 9,
-    total_devices: 10,
-    running_devices: 7,
-    alarm_devices: 1
-})
-const widgetPreviewDeviceData = reactive({
-    furnace_id: 'Furnace_01',
-    name: '1# 多用炉',
-    analog: {
-        actual_temp: 836,
-        setpoint_temp: 880,
-        actual_carbon: 0.88,
-        setpoint_carbon: 0.9
-    },
-    motors: {
-        rear_fan: true,
-        front_fan: true,
-        rear_fan_speed: 960,
-        front_fan_speed: 720,
-        oil_stir_1: true,
-        oil_stir_2: true,
-        oil_stir_3: false,
-        oil_stir_4: true,
-        oil_stir_1_speed: 520,
-        oil_stir_2_speed: 536,
-        oil_stir_3_speed: 0,
-        oil_stir_4_speed: 580
-    },
-    doors: {
-        front_door_open: true,
-        middle_door_open: false
-    },
-    status: {
-        running: true,
-        alarm: false
-    },
-    gas: {
-        valve_1_on: true,
-        valve_1_flow: 12.5,
-        valve_2_on: false,
-        valve_2_flow: 0,
-        valve_3_on: true,
-        valve_3_flow: 8.2
-    },
-    quality: {
-        analog: { actual_temp: 'good', setpoint_temp: 'good', actual_carbon: 'good', setpoint_carbon: 'good' },
-        motors: { rear_fan: 'good', front_fan: 'good' },
-        doors: { front_door_open: 'good', middle_door_open: 'good' },
-        status: { running: 'good', alarm: 'good' }
-    }
-})
-const widgetPreviewEvents = ref([
-    { id: 'preview_alarm_1', time: '09:42:18', title: '2# 多用炉前门未到位', level: 'warning' },
-    { id: 'preview_alarm_2', time: '09:38:06', title: '油槽搅拌转速偏低', level: 'critical' },
-    { id: 'preview_alarm_3', time: '09:30:11', title: '后室温度进入保温段', level: 'info' }
-])
-const widgetPreviewTrendPoints = ref([
-    { time: '09:00', value: 760 },
-    { time: '09:05', value: 782 },
-    { time: '09:10', value: 801 },
-    { time: '09:15', value: 816 },
-    { time: '09:20', value: 806 },
-    { time: '09:25', value: 823 }
-])
-const previewableWidgetTypes = new Set(['metrics', 'trend', 'alarm_list', 'marquee', 'text'])
-const standalonePreviewWidgetTypes = new Set(['diagnostics', 'device_label', 'line_overview_cards'])
-const widgetTypeLabelMap = computed(() => Object.fromEntries(widgetTypeOptions.map(item => [item.value, item.label])))
-const widgetPreviewGrid = computed(() => ({
-    columns: Number(platform.value.activeScene?.layout?.grid?.columns || 24),
-    rows: Number(platform.value.activeScene?.layout?.grid?.rows || 12)
-}))
-const livePreviewWidgets = computed(() => {
-    const widgets = Array.isArray(platform.value.widgets) ? platform.value.widgets : []
-    return widgets
-        .map(widget => ({
-            ...widget,
-            visible: widget.visible !== 0 && widget.visible !== false,
-            config: {
-                ...getWidgetDefaultConfig(widget.widget_type),
-                ...safeParseJsonText(widget.configText, {})
-            },
-            binding: {
-                ...getWidgetDefaultBinding(widget.widget_type),
-                ...safeParseJsonText(widget.bindingText, {})
-            }
-        }))
-        .sort((a, b) => Number(a.sort_order || 0) - Number(b.sort_order || 0))
-})
-const dashboardPreviewWidgets = computed(() => livePreviewWidgets.value.filter(widget => !standalonePreviewWidgetTypes.has(widget.widget_type)))
-const hoveredPreviewWidget = computed(() => livePreviewWidgets.value.find(widget => widget.id === widgetPreviewHover.id) || null)
-const widgetPreviewPopoverStyle = computed(() => ({
-    left: `${widgetPreviewHover.x}px`,
-    top: `${widgetPreviewHover.y}px`
-}))
-const widgetPreviewDiagnosticGroups = computed(() => {
-    const config = hoveredPreviewWidget.value?.widget_type === 'diagnostics'
-        ? hoveredPreviewWidget.value.config
-        : DEFAULT_DIAGNOSTIC_CONFIG
-    return buildDiagnosticGroups(widgetPreviewDeviceData, config).slice(0, 4)
-})
-
-function getAdminWidgetGridStyle(widget) {
-    const columns = widgetPreviewGrid.value.columns || 24
-    const rows = widgetPreviewGrid.value.rows || 12
-    const x = Number.isFinite(Number(widget.x)) ? Number(widget.x) : 0
-    const y = Number.isFinite(Number(widget.y)) ? Number(widget.y) : 0
-    const w = Number.isFinite(Number(widget.w)) ? Number(widget.w) : 4
-    const h = Number.isFinite(Number(widget.h)) ? Number(widget.h) : 2
-    return {
-        left: `${Math.max(0, Math.min(columns, x)) / columns * 100}%`,
-        top: `${Math.max(0, Math.min(rows, y)) / rows * 100}%`,
-        width: `${Math.max(1, Math.min(columns, w)) / columns * 100}%`,
-        height: `${Math.max(1, Math.min(rows, h)) / rows * 100}%`
-    }
-}
-
-function selectWidgetPreview(widget) {
-    selectedWidgetPreviewId.value = widget?.id || ''
-}
-
-function moveWidgetPreviewPopover(event) {
-    if (shouldSuppressWidgetPreview(event)) {
-        hideWidgetPreview()
-        return
-    }
-    const width = 560
-    const height = 420
-    const margin = 16
-    const viewportWidth = window.innerWidth || 1280
-    const viewportHeight = window.innerHeight || 720
-    const nextX = event.clientX + 18 + width > viewportWidth
-        ? event.clientX - width - 18
-        : event.clientX + 18
-    let nextY = event.clientY - height - 18
-    if (nextY < margin) nextY = margin
-    if (nextY + height > viewportHeight - margin) nextY = viewportHeight - height - margin
-    widgetPreviewHover.x = Math.max(margin, nextX)
-    widgetPreviewHover.y = Math.max(margin, nextY)
-}
-
-function showWidgetPreview(widget, event) {
-    if (shouldSuppressWidgetPreview(event)) {
-        hideWidgetPreview()
-        return
-    }
-    widgetPreviewHover.visible = true
-    widgetPreviewHover.id = widget?.id || ''
-    moveWidgetPreviewPopover(event)
-}
-
-function hideWidgetPreview() {
-    widgetPreviewHover.visible = false
-    widgetPreviewHover.id = ''
-}
-
-function shouldSuppressWidgetPreview(event) {
-    return !!event?.target?.closest?.('.widget-action-cell')
-}
-
-function isDashboardGridPreview(widget) {
-    return !!widget && !standalonePreviewWidgetTypes.has(widget.widget_type)
-}
-
-function getWidgetFocusCanvasStyle(widget) {
-    const columns = widgetPreviewGrid.value.columns || 24
-    const rows = widgetPreviewGrid.value.rows || 12
-    const x = Number.isFinite(Number(widget?.x)) ? Number(widget.x) : 0
-    const y = Number.isFinite(Number(widget?.y)) ? Number(widget.y) : 0
-    const w = Math.max(1, Number.isFinite(Number(widget?.w)) ? Number(widget.w) : 4)
-    const h = Math.max(1, Number.isFinite(Number(widget?.h)) ? Number(widget.h) : 2)
-    const centerX = clampNumber((x + w / 2) / columns, 0, 1)
-    const centerY = clampNumber((y + h / 2) / rows, 0, 1)
-    const scale = clampNumber(Math.min((columns * 0.58) / w, (rows * 0.58) / h), 1.1, 2.2)
-    const translateX = 50 - centerX * 100 * scale
-    const translateY = 50 - centerY * 100 * scale
-    return {
-        transform: `translate(${translateX}%, ${translateY}%) scale(${scale})`
-    }
-}
-
-function getWidgetPreviewModeLabel(widget) {
-    if (!widget) return ''
-    if (widget.widget_type === 'diagnostics') return '设备详情态：点击设备后出现'
-    if (widget.widget_type === 'device_label') return '3D 设备浮标态'
-    if (widget.widget_type === 'line_overview_cards') return '产线视角态'
-    return '大屏总览网格态'
-}
-
-function formatPreviewTemplate(template, data = {}) {
-    return String(template || '').replace(/\{(\w+)\}/g, (_, key) => data[key] ?? '')
-}
-
-function getDeviceLabelPreviewConfig(widget) {
-    return normalizeDeviceLabelConfig(widget?.config || DEFAULT_DEVICE_LABEL_CONFIG)
-}
-
-function getDeviceLabelPreviewTitle(widget) {
-    const config = getDeviceLabelPreviewConfig(widget)
-    if (config.showTitle === false) return ''
-    return formatPreviewTemplate(config.titleTemplate || '{name}', { name: '1# 多用炉', id: 'Furnace_01' }) || '1# 多用炉'
-}
-
-function getDeviceLabelPreviewStyle(widget) {
-    const style = getDeviceLabelPreviewConfig(widget).style || {}
-    return {
-        minWidth: style.minWidth,
-        padding: style.padding,
-        fontSize: style.fontSize,
-        background: style.background,
-        borderColor: style.borderColor,
-        '--device-label-title-color': style.titleColor,
-        '--device-label-text-color': style.textColor,
-        '--device-label-value-color': style.valueColor
-    }
-}
-
-function getWidgetPlacementText(widget) {
-    if (!widget) return ''
-    return `位置 ${widget.x ?? 0},${widget.y ?? 0} / 尺寸 ${widget.w ?? 1}x${widget.h ?? 1}`
-}
-
-function getWidgetPreviewDescription(widget) {
-    if (!widget) return '未选择组件'
-    if (previewableWidgetTypes.has(widget.widget_type)) return '该组件会显示在大屏总览网格中'
-    if (widget.widget_type === 'navigation') return '导航组件在大屏左侧显示层级结构'
-    if (widget.widget_type === 'device_label') return '设备浮标配置影响 3D 模型上方铭牌，不属于面板网格'
-    if (widget.widget_type === 'diagnostics') return '诊断面板在点击设备后出现，不属于总览画面'
-    if (widget.widget_type === 'line_overview_cards') return '产线设备卡片在产线视角出现，不属于工厂总览面板'
-    return '当前组件暂无专用预览'
-}
-
-function applyWidgetDefaults(widget) {
-    widget.configText = formatJsonForEditor(getWidgetDefaultConfig(widget.widget_type))
-    widget.bindingText = formatJsonForEditor(getWidgetDefaultBinding(widget.widget_type))
-}
-
-function applyNewWidgetDefaults() {
-    newWidget.configText = formatJsonForEditor(getWidgetDefaultConfig(newWidget.widget_type))
-    newWidget.bindingText = formatJsonForEditor(getWidgetDefaultBinding(newWidget.widget_type))
-}
-
-async function loadPlatform() {
-    const data = await adminApi.getPlatform()
-    if (!data || data.error) throw new Error(data?.error || '场景配置读取失败')
-    platform.value = {
-        ...data,
-        widgets: (data.widgets || []).map(normalizeWidgetEditor)
-    }
-    savedSceneSnapshot.value = platform.value.activeScene ? snapshotJson(platform.value.activeScene) : ''
-    savedWidgetSnapshots.value = Object.fromEntries(platform.value.widgets.map(widget => [widget.id, snapshotJson(widget)]))
-    if (!selectedWidgetPreviewId.value || !platform.value.widgets.some(widget => widget.id === selectedWidgetPreviewId.value)) {
-        selectedWidgetPreviewId.value = platform.value.widgets[0]?.id || ''
-    }
-}
-
-async function saveActiveScene() {
-    const scene = platform.value.activeScene
-    if (!scene) return
-    if (!scene.camera || typeof scene.camera !== 'object') scene.camera = {}
-    if (!scene.theme || typeof scene.theme !== 'object') scene.theme = {}
-    const result = await adminApi.updateScene(scene.id, {
-        name: scene.name,
-        scene_type: scene.scene_type,
-        layout: scene.layout,
-        camera: scene.camera,
-        theme: scene.theme,
-        sort_order: scene.sort_order
-    })
-    if (result?.error) return alert(result.error, { title: '场景保存失败', type: 'danger' })
-    if (!result?.success) return alert('场景保存失败：后端没有返回成功状态', { title: '场景保存失败', type: 'danger' })
-    await alert('场景名称已保存', { title: '保存成功', type: 'success' })
-    await loadPlatform()
-}
-
-async function saveWidget(widget) {
-    if (!widget) return alert('没有选中可保存的组件', { title: '保存组件失败', type: 'danger' })
-    let parsedConfig = {}
-    let parsedBinding = {}
-    try {
-        parsedConfig = parseJsonText(widget.configText || '{}')
-        parsedBinding = parseJsonText(widget.bindingText || '{}')
-    } catch (e) {
-        return alert('组件配置或绑定 JSON 格式不正确')
-    }
-    const result = await adminApi.updateWidget(widget.id, {
-        widget_type: widget.widget_type,
-        title: widget.title,
-        config: parsedConfig,
-        binding: parsedBinding,
-        x: widget.x,
-        y: widget.y,
-        w: widget.w,
-        h: widget.h,
-        sort_order: widget.sort_order,
-        visible: !!widget.visible
-    })
-    if (result?.error) return alert(result.error)
-    if (!result?.success) return alert('组件保存失败，请检查后端服务状态')
-    alert('组件布局已保存')
-    await loadPlatform()
-}
-
-async function createWidget() {
-    if (!platform.value.activeScene) return alert('当前没有可用场景')
-    if (!newWidget.id || !newWidget.widget_type) return alert('请填写组件 ID 和类型')
-    let parsedConfig = {}
-    let parsedBinding = {}
-    try {
-        parsedConfig = parseJsonText(newWidget.configText || '{}')
-        parsedBinding = parseJsonText(newWidget.bindingText || '{}')
-    } catch (e) {
-        return alert('组件配置或绑定 JSON 格式不正确')
-    }
-    const result = await adminApi.createWidget({
-        id: newWidget.id,
-        scene_id: platform.value.activeScene.id,
-        widget_type: newWidget.widget_type,
-        title: newWidget.title,
-        config: parsedConfig,
-        binding: parsedBinding,
-        x: newWidget.x,
-        y: newWidget.y,
-        w: newWidget.w,
-        h: newWidget.h,
-        sort_order: newWidget.sort_order,
-        visible: !!newWidget.visible
-    })
-    if (result?.error) return alert(result.error, { title: '新增组件失败', type: 'danger' })
-    if (!result?.success) return alert('新增组件失败：后端没有返回成功状态', { title: '新增组件失败', type: 'danger' })
-    newWidget.id = `widget_text_${Date.now()}`
-    await loadPlatform()
-    await alert('组件已新增', { title: '新增成功', type: 'success' })
-}
-
-async function deleteWidget(id) {
-    if (!(await confirm(`确定删除组件 ${id}？`))) return
-    const result = await adminApi.deleteWidget(id)
-    if (result?.error) return alert(result.error, { title: '删除组件失败', type: 'danger' })
-    if (!result?.success) return alert('删除组件失败：后端没有返回成功状态', { title: '删除组件失败', type: 'danger' })
-    await loadPlatform()
-    await alert(`组件「${id}」已删除`, { title: '删除成功', type: 'success' })
-}
 
 // ============ 左编辑 / 右预览现场编排器 ============
 const composerPreviewRef = ref(null)
@@ -3389,7 +2562,7 @@ const composerSaving = ref(false)
 const composerTool = ref('translate'), composerSpatial = ref(false), composerSnap = ref(.1)
 const composerGesture = ref(false), composerHistoryVersion = ref(0)
 const composerHistory = new WorkshopTransformHistory()
-let composerTransform = null, composerGestureBefore = null
+let composerTransform = null
 const arrangementComposerBaseline = ref('')
 const composerBulkSaving = ref(false)
 const isComposerPreviewWide = ref(false)
@@ -3416,53 +2589,136 @@ const composerDraft = reactive({
 let composerRuntime = null
 let composerPreviewTimer = null
 let composerPreviewSeq = 0
-let composerResizeObserver = null
 let composerPreviewBuilding = false
 let composerPreviewQueued = false
 let composerPreviewWatchdogTimer = null
 let composerPreviewFailureCount = 0
-let composerLayoutPanelDrag = null
 
-function getDeviceDefaultInstanceConfig(device = {}) {
-    const config = parseInstanceConfig(device.instance_config)
-    const modelType = device.model_type || 'builtin_furnace'
-    const caption = device.name || device.id || ''
-
-    if (modelType === 'transfer_cart' || config.role === 'transfer_cart') {
-        return {
-            role: 'transfer_cart',
-            workshop_id: getDeviceWorkshopId(device) || workshops.value[0]?.id || '',
-            caption: caption || '料车',
-            animationProfile: 'transfer_cart',
-            scaleMultiplier: 1
-        }
-    }
-
-    if (modelType === 'builtin_furnace' || modelType === 'box_atmosphere_furnace' || modelType.includes('furnace')) {
-        return {
-            caption: caption || '多用炉',
-            animationProfile: 'furnace',
-            dataProfile: 'heat_treatment',
-            scaleMultiplier: 1,
-            labelY: 3.3,
-            statusLightY: 2.8
-        }
-    }
-
-    return {
-        caption,
-        animationProfile: 'static',
-        scaleMultiplier: 1
-    }
-}
-
-function getDeviceWorkshopId(device) {
-    const config = parseInstanceConfig(device?.instance_config)
-    return config.workshop_id
-        || config.workshopId
-        || lines.value.find(line => line.id === device?.line_id)?.workshop_id
-        || ''
-}
+const {
+    getDeviceDefaultInstanceConfig,
+    getDeviceWorkshopId,
+    buildDevicePayloadForSave,
+    normalizeDeviceConfig,
+    selectedComposerLine,
+    selectedComposerDevice,
+    composerLayoutPanelStyle,
+    composerPreviewDevices,
+    selectedComposerWorkshop,
+    selectedComposerDevices,
+    selectedComposerAuxDevices,
+    composerRotationDegrees,
+    effectiveGroundWorkshopLayout,
+    previewComposerGround,
+    composerGroundSaved,
+    confirmGroundLeave,
+    composerDeviceElevation,
+    composerDeviceGround,
+    setComposerDeviceGround,
+    fitComposerGround,
+    ensureComposerDeviceGround,
+    nudgeComposerHeight,
+    composerWorkshops,
+    getComposerLineIndex,
+    getComposerWorkshopIndex,
+    ensureComposerSelection,
+    syncComposerDraftFromSelection,
+    selectComposerDeviceFromPreview,
+    clearComposerDeviceSelection,
+    moveComposerLayoutPanel,
+    finishComposerLayoutPanelDrag,
+    startComposerLayoutPanelDrag,
+    nudgeComposerDevice,
+    radiansToDegrees,
+    degreesToRadians,
+    formatComposerRotationDegrees,
+    setComposerRotationDegrees,
+    nudgeComposerRotationDegrees,
+    isComposerTransferCart,
+    roundComposerNumber,
+    normalizeComposerAngle,
+    flipSelectedComposerLine,
+    resizeComposerPreview,
+    resizeComposerPreviewAfterLayout,
+    toggleComposerPreviewWide,
+    controlComposerCamera,
+    fitComposerPreview,
+    disconnectComposerResizeObserver,
+    connectComposerResizeObserver,
+    focusComposerPreview,
+    updateComposerPreviewFromDraft,
+    composerTransformContext,
+    composerGestureSnapshot,
+    composerGesturePatch,
+    beginComposerGesture,
+    applyComposerGesture,
+    endComposerGesture,
+    undoComposerGesture,
+    composerCanUndo,
+    composerCanRedo,
+    turnComposerDevice,
+    getWorkshopRailOptions,
+    composerRailOptions,
+    updateComposerDraftInstanceConfig,
+    composerDraftMirrorX,
+    toggleComposerMirrorX,
+    railOptionKey,
+    findRailOptionByKey,
+    applyRailBindingToComposerDraft,
+    composerDraftRailKey,
+    findNearestComposerRail,
+    snapComposerTransferCartToRail
+} = useSiteComposer({
+    workshops,
+    lines,
+    placedLines,
+    devices,
+    models,
+    activeTab,
+    arrangementLayer,
+    arrangementView,
+    selectedWorkshopEditor,
+    savedWorkshopLayoutSnapshots,
+    composerGroundPreviews,
+    composerGroundWarning,
+    composerPreviewShellRef,
+    composerLayoutPanelRef,
+    selectedComposerLineId,
+    selectedComposerDeviceId,
+    composerPreviewMode,
+    composerPreviewStatus,
+    composerTool,
+    composerSpatial,
+    composerSnap,
+    composerGesture,
+    composerHistoryVersion,
+    composerHistory,
+    arrangementComposerBaseline,
+    composerBulkSaving,
+    isComposerPreviewWide,
+    composerLayoutPanelPosition,
+    composerDraft,
+    isArrangementBusy: () => arrangementBusy.value,
+    getComposerRuntime: () => composerRuntime,
+    getComposerTransform: () => composerTransform,
+    setComposerPreviewFailureCount: value => { composerPreviewFailureCount = value },
+    getWorkshopLayout,
+    getLineLayout,
+    getLineBaseZ,
+    resolveDeviceLayoutTarget,
+    stageArrangementDevice,
+    scheduleComposerPreview,
+    sendNativePreviewCameraAction,
+    reloadSavedNativeScenePreview,
+    loadDevices,
+    openAppDialog,
+    alert,
+    confirm,
+    snapshotJson,
+    canAdminPage,
+    adminApi,
+    normalizePlcProtocol,
+    normalizePlcOptions
+})
 
 const assetHierarchyTabs = new Set(['platform', 'composer', 'workshops', 'lines', 'devices', 'mobile-devices', 'points', 'point-monitor', 'data-center', 'models', 'settings'])
 const assetHierarchyDeviceId = computed(() => {
@@ -3500,379 +2756,6 @@ function pointMonitorDevice(point = {}) {
 function pointMonitorDeviceName(point) {
     const device = pointMonitorDevice(point)
     return device.name || device.id || '未知设备'
-}
-
-function buildDevicePayloadForSave(device, workshopId) {
-    const payload = { ...device }
-    payload.plc_protocol = normalizePlcProtocol(payload.plc_protocol || 'S7')
-    payload.plc_options = normalizePlcOptions(payload.plc_protocol, payload.plc_options)
-    const isAuxiliary = isAuxiliaryDeviceConfig(payload)
-    const config = parseInstanceConfig(payload.instance_config)
-
-    if (isAuxiliary) {
-        config.role = payload.model_type === 'transfer_cart' ? 'transfer_cart' : (config.role || 'auxiliary')
-        config.workshop_id = workshopId || getDeviceWorkshopId(payload) || workshops.value[0]?.id || ''
-        payload.line_id = payload.line_id || null
-    } else {
-        delete config.workshop_id
-        delete config.workshopId
-        if (config.role === 'auxiliary' || config.role === 'transfer_cart') delete config.role
-    }
-
-    payload.coordinate_space = payload.line_id ? 'line_local' : 'workshop_local'
-    payload.instance_config = JSON.stringify(config, null, 2)
-    return payload
-}
-
-function normalizeDeviceConfig(device) {
-    const defaultInstanceConfig = getDeviceDefaultInstanceConfig(device)
-    return {
-        ...device,
-        pos_x: numberOrDefault(device.pos_x, 0),
-        pos_y: numberOrDefault(device.pos_y, 0),
-        pos_z: numberOrDefault(device.pos_z, 0),
-        rotation_y: numberOrDefault(device.rotation_y, 0),
-        scale: numberOrDefault(device.scale, 1),
-        coordinate_space: device.coordinate_space || (device.line_id ? 'line_local' : 'workshop_local'),
-        sort_order: numberOrDefault(device.sort_order, 0),
-        plc_protocol: normalizePlcProtocol(device.plc_protocol || 'S7'),
-        plc_options: normalizePlcOptions(device.plc_protocol || 'S7', device.plc_options),
-        instance_config: stringifyInstanceConfigForEdit(device.instance_config, defaultInstanceConfig)
-    }
-}
-
-const selectedComposerLine = computed(() => placedLines.value.find(line => line.id === selectedComposerLineId.value))
-const selectedComposerDevice = computed(() => devices.value.find(device => device.id === selectedComposerDeviceId.value))
-const composerLayoutPanelStyle = computed(() => composerLayoutPanelPosition.left === null
-    ? { right: '18px', top: `${composerLayoutPanelPosition.top}px` }
-    : { left: `${composerLayoutPanelPosition.left}px`, top: `${composerLayoutPanelPosition.top}px` })
-const composerPreviewDevices = computed(() => devices.value.map(device => {
-    const source = device.id === composerDraft.id ? { ...device, ...composerDraft } : device
-    return normalizeDeviceConfig(source)
-}))
-const selectedComposerWorkshop = computed(() => selectedWorkshopEditor.value || workshops.value.find(ws => ws.id === selectedComposerLine.value?.workshop_id))
-const selectedComposerDevices = computed(() => sortByOrder(composerPreviewDevices.value.filter(device => {
-    return device.line_id === selectedComposerLineId.value && !isAuxiliaryDeviceConfig(device)
-})))
-const selectedComposerAuxDevices = computed(() => sortByOrder(composerPreviewDevices.value.filter(device => {
-    return isAuxiliaryDeviceConfig(device) && getDeviceWorkshopId(device) === selectedComposerWorkshop.value?.id
-})))
-const composerRotationDegrees = computed(() => formatComposerRotationDegrees(composerDraft.rotation_y))
-function effectiveGroundWorkshopLayout(workshop) {
-    const layout = normalizeWorkshopLayout(getWorkshopLayout(workshop))
-    const ground = composerGroundPreviews.value[workshop.id]
-    return ground ? { ...layout, ground } : layout
-}
-function previewComposerGround({ id, ground }) {
-    if (ground) composerGroundPreviews.value[id] = ground
-    else delete composerGroundPreviews.value[id]
-    composerRuntime?.updateGround?.(composerWorkshops.value)
-    composerGroundWarning.value = composerRuntime?.groundRenderer?.warning || ''
-}
-function composerGroundSaved({ id, ground, revision }) {
-    const workshop = workshops.value.find(ws => ws.id === id)
-    if (!workshop) return
-    getWorkshopLayout(workshop).ground = ground
-    workshop.layout_json = JSON.stringify(getWorkshopLayout(workshop)); workshop.groundRevision = revision
-    const saved = JSON.parse(savedWorkshopLayoutSnapshots.value[id] || '{}'); saved.ground = ground
-    savedWorkshopLayoutSnapshots.value[id] = JSON.stringify(saved)
-}
-function confirmGroundLeave() {
-    return openAppDialog({ title: '地面尚未保存', message: '是否保存当前地面修改？', type: 'warning', showCancel: true, cancelText: '取消', secondaryText: '不保存并切换', confirmText: '保存并切换' })
-}
-const composerDeviceElevation = computed({
-    get() {
-        const y = numberOrDefault(composerDraft.pos_y, 0)
-        if (composerDraft.coordinate_space === 'line_local') return y + numberOrDefault(getLineLayout(lines.value.find(l => l.id === composerDraft.line_id)).transform?.y, 0)
-        if (composerDraft.coordinate_space === 'workshop_local') return y
-        return y - numberOrDefault(getWorkshopLayout(selectedComposerWorkshop.value).transform?.y, 0)
-    },
-    set(value) {
-        const y = numberOrDefault(value, 0)
-        if (composerDraft.coordinate_space === 'line_local') composerDraft.pos_y = y - numberOrDefault(getLineLayout(lines.value.find(l => l.id === composerDraft.line_id)).transform?.y, 0)
-        else if (composerDraft.coordinate_space === 'workshop_local') composerDraft.pos_y = y
-        else composerDraft.pos_y = y + numberOrDefault(getWorkshopLayout(selectedComposerWorkshop.value).transform?.y, 0)
-    }
-})
-const composerDeviceGround = computed(() => normalizeDeviceGround(parseInstanceConfig(composerDraft.instance_config).ground))
-function setComposerDeviceGround(patch) {
-    if (!canAdminPage('composer', 'edit')) return
-    const config = parseInstanceConfig(composerDraft.instance_config)
-    config.ground = normalizeDeviceGround({ ...composerDeviceGround.value, ...patch })
-    composerDraft.instance_config = JSON.stringify(config, null, 2)
-}
-function fitComposerGround() {
-    const root = composerRuntime?.furnaces.get(composerDraft.id)
-    if (!root) return
-    root.updateWorldMatrix(true, true)
-    const inverse = root.matrixWorld.clone().invert(), bounds = new THREE.Box3()
-    root.traverse(node => {
-        if (!node.isMesh || !node.geometry) return
-        node.geometry.computeBoundingBox()
-        const box = node.geometry.boundingBox
-        if (!box) return
-        for (const x of [box.min.x, box.max.x]) for (const y of [box.min.y, box.max.y]) for (const z of [box.min.z, box.max.z]) bounds.expandByPoint(new THREE.Vector3(x, y, z).applyMatrix4(node.matrixWorld).applyMatrix4(inverse))
-    })
-    if (bounds.isEmpty()) return
-    const size = bounds.getSize(new THREE.Vector3()), scale = Math.abs(root.scale.x) / Math.max(.001, numberOrDefault(composerDraft.scale, 1))
-    setComposerDeviceGround({ width: Math.max(.2, roundComposerNumber(size.x * scale, 2)), depth: Math.max(.2, roundComposerNumber(size.z * scale, 2)) })
-}
-function ensureComposerDeviceGround() {
-    if (!Object.prototype.hasOwnProperty.call(parseInstanceConfig(composerDraft.instance_config), 'ground')) { setComposerDeviceGround({ enabled: true }); fitComposerGround() }
-}
-function nudgeComposerHeight(delta) {
-    composerDeviceElevation.value = roundComposerNumber(composerDeviceElevation.value + delta, 2)
-    ensureComposerDeviceGround()
-}
-
-
-const composerWorkshops = computed(() => sortByOrder(workshops.value).map(workshop => ({
-    ...workshop,
-    layout: effectiveGroundWorkshopLayout(workshop),
-    devices: sortByOrder(composerPreviewDevices.value.filter(device => {
-        return isAuxiliaryDeviceConfig(device) && getDeviceWorkshopId(device) === workshop.id
-    })),
-    lines: sortByOrder(placedLines.value.filter(line => line.workshop_id === workshop.id)).map(line => ({
-        ...line,
-        devices: sortByOrder(composerPreviewDevices.value.filter(device => {
-            return device.line_id === line.id && !isAuxiliaryDeviceConfig(device)
-        }))
-    }))
-})))
-
-function getComposerLineIndex(lineId) {
-    let index = 0
-    for (const ws of composerWorkshops.value) {
-        for (const line of ws.lines || []) {
-            if (line.id === lineId) return index
-            index += 1
-        }
-    }
-    return -1
-}
-
-function getComposerWorkshopIndex(workshopId) {
-    return composerWorkshops.value.findIndex(ws => ws.id === workshopId)
-}
-
-function ensureComposerSelection() {
-    if (!placedLines.value.length) {
-        selectedComposerLineId.value = ''
-        selectedComposerDeviceId.value = ''
-        return
-    }
-    if (!selectedComposerLineId.value || !placedLines.value.some(line => line.id === selectedComposerLineId.value)) {
-        selectedComposerLineId.value = sortByOrder(placedLines.value)[0]?.id || ''
-    }
-    const selectableDevices = [...selectedComposerDevices.value, ...selectedComposerAuxDevices.value]
-    if (!selectableDevices.some(device => device.id === selectedComposerDeviceId.value)) {
-        selectedComposerDeviceId.value = ''
-    }
-}
-
-function syncComposerDraftFromSelection() {
-    const device = selectedComposerDevice.value
-    if (!device) {
-        Object.assign(composerDraft, {
-            id: '',
-            name: '',
-            line_id: selectedComposerLineId.value || '',
-            model_type: 'builtin_furnace',
-            model_file: '',
-            template_id: '',
-            instance_config: '{}',
-            pos_x: 0,
-            pos_y: 0,
-            pos_z: 0,
-            rotation_y: 0,
-            scale: 1,
-            coordinate_space: 'line_local',
-            sort_order: 0
-        })
-        return
-    }
-    Object.assign(composerDraft, normalizeDeviceConfig(device))
-    arrangementComposerBaseline.value = snapshotJson(deviceTransformPayload(composerDraft))
-}
-
-function selectComposerDeviceFromPreview(deviceId) {
-    if (activeTab.value === 'composer') stageArrangementDevice()
-    if (!devices.value.some(device => device.id === deviceId)) return
-    selectedComposerDeviceId.value = deviceId
-    composerPreviewMode.value = arrangementLayer.value === 'line' ? 'line' : 'workshop'
-}
-
-function clearComposerDeviceSelection() {
-    selectedComposerDeviceId.value = ''
-    if (composerPreviewMode.value === 'device') composerPreviewMode.value = 'line'
-    composerPreviewStatus.value = '已取消设备选择'
-}
-
-function moveComposerLayoutPanel(event) {
-    if (!composerLayoutPanelDrag) return
-    event.preventDefault()
-    const shell = composerPreviewShellRef.value
-    const panel = composerLayoutPanelRef.value
-    if (!shell || !panel) return
-    const shellRect = shell.getBoundingClientRect()
-    const panelRect = panel.getBoundingClientRect()
-    const minimumTop = 66
-    const maximumLeft = Math.max(8, shellRect.width - panelRect.width - 8)
-    const maximumTop = Math.max(minimumTop, shellRect.height - panelRect.height - 46)
-    composerLayoutPanelPosition.left = Math.max(8, Math.min(maximumLeft, event.clientX - shellRect.left - composerLayoutPanelDrag.offsetX))
-    composerLayoutPanelPosition.top = Math.max(minimumTop, Math.min(maximumTop, event.clientY - shellRect.top - composerLayoutPanelDrag.offsetY))
-}
-
-function finishComposerLayoutPanelDrag() {
-    composerLayoutPanelDrag = null
-    window.removeEventListener('pointermove', moveComposerLayoutPanel)
-    window.removeEventListener('pointerup', finishComposerLayoutPanelDrag)
-    window.removeEventListener('pointercancel', finishComposerLayoutPanelDrag)
-}
-
-function startComposerLayoutPanelDrag(event) {
-    if (event.button !== 0) return
-    const shell = composerPreviewShellRef.value
-    const panel = composerLayoutPanelRef.value
-    if (!shell || !panel) return
-    event.preventDefault()
-    event.stopPropagation()
-    const shellRect = shell.getBoundingClientRect()
-    const panelRect = panel.getBoundingClientRect()
-    composerLayoutPanelPosition.left = panelRect.left - shellRect.left
-    composerLayoutPanelPosition.top = panelRect.top - shellRect.top
-    composerLayoutPanelDrag = {
-        offsetX: event.clientX - panelRect.left,
-        offsetY: event.clientY - panelRect.top
-    }
-    window.addEventListener('pointermove', moveComposerLayoutPanel, { passive: false })
-    window.addEventListener('pointerup', finishComposerLayoutPanelDrag)
-    window.addEventListener('pointercancel', finishComposerLayoutPanelDrag)
-}
-
-function nudgeComposerDevice(dx, dz) {
-    if (isComposerTransferCart(composerDraft.id)) {
-        snapComposerTransferCartToRail({
-            x: numberOrDefault(composerDraft.pos_x, 0) + dx,
-            y: composerDraft.pos_y,
-            z: numberOrDefault(composerDraft.pos_z, 0) + dz
-        })
-        return
-    }
-    composerDraft.pos_x = numberOrDefault(composerDraft.pos_x, 0) + dx
-    composerDraft.pos_z = numberOrDefault(composerDraft.pos_z, 0) + dz
-}
-
-function radiansToDegrees(value) {
-    const degrees = numberOrDefault(value, 0) * 180 / Math.PI
-    const normalized = ((degrees % 360) + 360) % 360
-    return Math.abs(normalized - 360) < 0.0001 ? 0 : normalized
-}
-
-function degreesToRadians(value) {
-    return normalizeComposerAngle(numberOrDefault(value, 0) * Math.PI / 180)
-}
-
-function formatComposerRotationDegrees(value) {
-    const degrees = radiansToDegrees(value)
-    return Number.isInteger(Number(degrees.toFixed(1)))
-        ? `${Math.round(degrees)}°`
-        : `${degrees.toFixed(1)}°`
-}
-
-function setComposerRotationDegrees(degrees) {
-    composerDraft.rotation_y = degreesToRadians(degrees)
-}
-
-function nudgeComposerRotationDegrees(delta) {
-    setComposerRotationDegrees(radiansToDegrees(composerDraft.rotation_y) + delta)
-}
-
-function isComposerTransferCart(deviceId) {
-    const device = composerPreviewDevices.value.find(item => item.id === deviceId)
-    const config = parseInstanceConfig(device?.instance_config)
-    return device?.model_type === 'transfer_cart' || config.role === 'transfer_cart'
-}
-
-function roundComposerNumber(value, digits = 3) {
-    const next = Number(value)
-    if (!Number.isFinite(next)) return 0
-    return Number(next.toFixed(digits))
-}
-
-function normalizeComposerAngle(value) {
-    const fullTurn = Math.PI * 2
-    const angle = ((numberOrDefault(value, 0) % fullTurn) + fullTurn) % fullTurn
-    return roundComposerNumber(angle > Math.PI ? angle - fullTurn : angle, 4)
-}
-
-async function flipSelectedComposerLine() {
-    const lineDevices = selectedComposerDevices.value
-    if (!lineDevices.length) return alert('当前产线没有设备可调转')
-    const lineName = selectedComposerLine.value?.name || selectedComposerLineId.value
-    if (!(await confirm(`确定调转 ${lineName} 的整体朝向吗？这会镜像位置、旋转设备并反转排序。修改进入编排草稿，点击顶部保存后生效。`))) return
-
-    const xValues = lineDevices.map(device => numberOrDefault(device.pos_x, 0))
-    const zValues = lineDevices.map(device => numberOrDefault(device.pos_z, 0))
-    const spreadX = Math.max(...xValues) - Math.min(...xValues)
-    const spreadZ = Math.max(...zValues) - Math.min(...zValues)
-    const mirrorAxis = spreadX >= spreadZ ? 'pos_x' : 'pos_z'
-    const mirrorCenter = mirrorAxis === 'pos_x'
-        ? (Math.min(...xValues) + Math.max(...xValues)) / 2
-        : (Math.min(...zValues) + Math.max(...zValues)) / 2
-    const sortedDevices = sortByOrder(lineDevices)
-    const sortOrders = sortedDevices
-        .map(device => numberOrDefault(device.sort_order, 0))
-        .sort((a, b) => a - b)
-
-    if (activeTab.value === 'composer') {
-        stageArrangementDevice()
-        const patches = new Map(sortedDevices.map((device, index) => [device.id, {
-            [mirrorAxis]: roundComposerNumber((mirrorCenter * 2) - numberOrDefault(device[mirrorAxis], 0)),
-            rotation_y: normalizeComposerAngle(numberOrDefault(device.rotation_y, 0) + Math.PI),
-            sort_order: sortOrders[sortOrders.length - 1 - index] ?? device.sort_order
-        }]))
-        devices.value = devices.value.map(d => patches.has(d.id) ? { ...d, ...patches.get(d.id) } : d)
-        composerPreviewMode.value = 'line'; scheduleComposerPreview(0)
-        return
-    }
-    composerBulkSaving.value = true
-    try {
-        const results = await Promise.all(sortedDevices.map((device, index) => {
-            const nextDevice = normalizeDeviceConfig(device)
-            nextDevice[mirrorAxis] = roundComposerNumber((mirrorCenter * 2) - numberOrDefault(nextDevice[mirrorAxis], 0))
-            nextDevice.rotation_y = normalizeComposerAngle(numberOrDefault(nextDevice.rotation_y, 0) + Math.PI)
-            nextDevice.sort_order = sortOrders[sortOrders.length - 1 - index] ?? nextDevice.sort_order
-            return adminApi.updateDeviceTransform(nextDevice.id, nextDevice)
-        }))
-        const failed = results.find(result => result?.error || !result?.success)
-        if (failed) {
-            return alert(failed.error || '产线调转失败：后端没有返回成功状态', { title: '产线调转失败', type: 'danger' })
-        }
-        await loadDevices()
-        composerPreviewMode.value = 'line'
-        composerPreviewStatus.value = `${lineName} 已完成整体反向`
-        await reloadSavedNativeScenePreview('composer')
-        await alert(`${lineName} 已完成整体反向`, { title: '调转成功', type: 'success' })
-    } finally {
-        composerBulkSaving.value = false
-    }
-}
-
-function resizeComposerPreview(delay = 0) {
-    if (delay > 0) {
-        setTimeout(() => resizeComposerPreview(), delay)
-        return
-    }
-    nextTick(() => {
-        composerRuntime?.sceneManager?.onWindowResize?.()
-    })
-}
-
-function resizeComposerPreviewAfterLayout() {
-    resizeComposerPreview()
-    resizeComposerPreview(160)
-    resizeComposerPreview(320)
 }
 
 function toggleAdminNavCollapsed() {
@@ -3928,42 +2811,6 @@ async function selectAdminTab(tabKey) {
     if (tabKey === 'data-center') isDataCenterMenuOpen.value = true
     if (['models', 'disassembly-layout', 'model-animations'].includes(tabKey)) isModelsMenuOpen.value = true
     resizeComposerPreviewAfterLayout()
-}
-
-
-function toggleComposerPreviewWide() {
-    isComposerPreviewWide.value = !isComposerPreviewWide.value
-    resizeComposerPreviewAfterLayout()
-    setTimeout(() => focusComposerPreview(), 180)
-}
-
-function controlComposerCamera(action) {
-    composerRuntime?.controlCamera(action)
-    sendNativePreviewCameraAction(action)
-}
-
-function fitComposerPreview() {
-    if (!composerRuntime?.isRenderSurfaceHealthy?.()) {
-        composerPreviewFailureCount = 0
-        scheduleComposerPreview(0)
-        return
-    }
-    resizeComposerPreviewAfterLayout()
-    focusComposerPreview()
-    sendNativePreviewCameraAction('fit')
-}
-
-function disconnectComposerResizeObserver() {
-    if (!composerResizeObserver) return
-    composerResizeObserver.disconnect()
-    composerResizeObserver = null
-}
-
-function connectComposerResizeObserver(container) {
-    disconnectComposerResizeObserver()
-    if (!container || typeof ResizeObserver === 'undefined') return
-    composerResizeObserver = new ResizeObserver(() => resizeComposerPreview())
-    composerResizeObserver.observe(container)
 }
 
 function stopComposerPreviewWatchdog() {
@@ -4028,37 +2875,6 @@ function scheduleComposerPreview(delay = 220) {
         }
         renderComposerPreview()
     }, Math.max(0, delay))
-}
-
-function focusComposerPreview() {
-    if (!composerRuntime) return
-    if (composerPreviewMode.value === 'factory') {
-        composerRuntime.flyToFactory()
-        return
-    }
-    if (composerPreviewMode.value === 'workshop') {
-        const workshopIndex = getComposerWorkshopIndex(selectedComposerWorkshop.value?.id)
-        if (workshopIndex >= 0) composerRuntime.flyToWorkshop(workshopIndex)
-        return
-    }
-    if (composerPreviewMode.value === 'device' && selectedComposerDeviceId.value) {
-        const model = composerRuntime.furnaces.get(selectedComposerDeviceId.value)
-        if (model) {
-            // Dashboard flyToDevice calls onDeviceSelect, hides peers and enables
-            // X-ray. An editor focus must not trigger that navigation cycle.
-            const index = getComposerLineIndex(selectedComposerLineId.value)
-            if (index >= 0) composerRuntime.flyToLine(index)
-            const manager = composerRuntime.sceneManager
-            manager.stopCameraTransition(); model.updateWorldMatrix(true, true)
-            const box = new THREE.Box3().setFromObject(model)
-            if (box.isEmpty()) return
-            const fit = fitCameraBox({ minX: box.min.x, maxX: box.max.x, minY: box.min.y, maxY: box.max.y, minZ: box.min.z, maxZ: box.max.z }, { fov: manager.camera.fov, aspect: manager.camera.aspect, direction: [.6,.55,1] })
-            manager.camera.position.fromArray(fit.position); manager.controls.target.fromArray(fit.target); manager.controls.update()
-        }
-        return
-    }
-    const lineIndex = getComposerLineIndex(selectedComposerLineId.value)
-    if (lineIndex >= 0) composerRuntime.flyToLine(lineIndex)
 }
 
 async function renderComposerPreview() {
@@ -4163,22 +2979,6 @@ async function renderComposerPreview() {
     }
 }
 
-function updateComposerPreviewFromDraft() {
-    if (activeTab.value !== 'composer') return
-    const updated = composerRuntime?.updateDeviceLayout?.(
-        composerWorkshops.value,
-        composerDraft.id,
-        models.value || []
-    )
-    composerGroundWarning.value = composerRuntime?.groundRenderer?.warning || ''
-    if (updated && composerRuntime?.isRenderSurfaceHealthy?.()) {
-        composerTransform?.sync()
-        composerPreviewStatus.value = '预览已同步'
-        return
-    }
-    scheduleComposerPreview()
-}
-
 watch(selectedComposerLineId, () => {
     ensureComposerSelection()
     scheduleNativeScenePreview({ source: 'composer' })
@@ -4191,64 +2991,6 @@ watch(selectedComposerDeviceId, () => {
     scheduleNativeScenePreview({ source: 'composer' })
 })
 
-function composerTransformContext() {
-    const device = composerDraft.id ? { ...composerDraft } : null
-    const line = device && lines.value.find(l => l.id === (device.line_id || parseInstanceConfig(device.instance_config).railLineId))
-    const workshop = device && workshops.value.find(w => w.id === getDeviceWorkshopId(device))
-    const binding = line && resolveDeviceLayoutTarget(device, line, { allowFallback: false })
-    return { device, line, workshop, binding, model: models.value.find(m => m.id === device?.model_type),
-        cart: binding?.type === 'rail', mode: composerTool.value, spatial: composerSpatial.value,
-        units: line ? lineSceneUnitsPerMeter(getLineLayout(line)) : 1, step: composerSnap.value,
-        active: activeTab.value === 'composer' && arrangementView.value === 'three',
-        editable: canAdminPage('composer', 'edit') && !arrangementBusy.value }
-}
-function composerGestureSnapshot(device = composerDraft) {
-    return { ...transformValues(device), ground: parseInstanceConfig(device.instance_config).ground ?? null }
-}
-function composerGesturePatch(device, value) {
-    const { ground, ...transform } = value, config = { ...parseInstanceConfig(device.instance_config) }
-    if (ground === null) delete config.ground; else config.ground = ground
-    return { ...transform, instance_config: JSON.stringify(config) }
-}
-function beginComposerGesture(id) {
-    if (composerDraft.id !== id || !composerTransformContext().editable) return
-    composerGestureBefore = composerGestureSnapshot(); composerGesture.value = true
-}
-function applyComposerGesture(id, patch) {
-    if (composerDraft.id !== id || !composerGestureBefore) return
-    const movedHeight = Math.abs(composerDraft.pos_y - patch.pos_y) > 1e-9
-    Object.assign(composerDraft, patch)
-    if (movedHeight) ensureComposerDeviceGround()
-    const before = composerGestureBefore
-    composerPreviewStatus.value = composerTool.value === 'rotate' ? `正在转向 · ${composerRotationDegrees.value}`
-        : `移动中 · 沿产线 ${((patch.pos_x - before.pos_x) / composerTransformContext().units).toFixed(2)} 米 · Esc 取消`
-}
-function endComposerGesture(id, cancelled = false) {
-    const before = composerGestureBefore; composerGestureBefore = null; composerGesture.value = false
-    if (!before || composerDraft.id !== id) return
-    if (cancelled) Object.assign(composerDraft, composerGesturePatch(composerDraft, before))
-    else composerHistory.push(id, before, composerGestureSnapshot())
-    composerHistoryVersion.value++; composerPreviewStatus.value = cancelled ? '已取消本次拖动' : '已加入布局草稿，可撤销；保存布局后同步大屏'
-}
-function undoComposerGesture(redo = false) {
-    if (arrangementBusy.value || composerGesture.value || !canAdminPage('composer', 'edit')) return
-    const entry = composerHistory.take(redo, id => {
-        const device = id === composerDraft.id ? composerDraft : devices.value.find(d => d.id === id)
-        return device && composerGestureSnapshot(device)
-    })
-    if (entry) {
-        if (entry.id === composerDraft.id) Object.assign(composerDraft, composerGesturePatch(composerDraft, entry.value))
-        else { devices.value = devices.value.map(d => d.id === entry.id ? { ...d, ...composerGesturePatch(d, entry.value) } : d); nextTick(() => composerRuntime?.updateDeviceLayout(composerWorkshops.value, entry.id, models.value)) }
-        composerPreviewStatus.value = redo ? '已重做本次摆放' : '已撤销本次摆放'
-    }
-    composerHistoryVersion.value++
-}
-const composerCanUndo = computed(() => (composerHistoryVersion.value, composerHistory.undo.length > 0))
-const composerCanRedo = computed(() => (composerHistoryVersion.value, composerHistory.redo.length > 0))
-function turnComposerDevice(degrees) {
-    if (!composerDraft.id || !composerTransformContext().editable) return
-    beginComposerGesture(composerDraft.id); setComposerRotationDegrees(radiansToDegrees(composerDraft.rotation_y) + degrees); endComposerGesture(composerDraft.id)
-}
 watch([composerTool, composerSpatial, composerSnap, () => arrangementView.value], () => {
     if (composerTransform?.drag) composerTransform.finish(true)
     composerTransform?.sync()
@@ -6033,109 +4775,6 @@ async function removeDeviceFromLineCanvas(device) {
     }
 }
 
-function getWorkshopRailOptions(workshopId) {
-    return sortByOrder(lines.value)
-        .filter(line => line.workshop_id === workshopId)
-        .flatMap(line => getLineLayout(line).rails.map(rail => ({
-            ...rail,
-            lineId: line.id,
-            lineName: line.name,
-            workshopId: line.workshop_id,
-            worldZ: getLineBaseZ(line.id) + numberOrDefault(rail.offsetZ, 0)
-        })))
-}
-
-const composerRailOptions = computed(() => {
-    const workshopId = selectedComposerWorkshop.value?.id || getDeviceWorkshopId(composerDraft)
-    return workshopId ? getWorkshopRailOptions(workshopId) : []
-})
-
-function updateComposerDraftInstanceConfig(patch) {
-    const config = {
-        ...getDeviceDefaultInstanceConfig(composerDraft),
-        ...parseInstanceConfig(composerDraft.instance_config),
-        ...patch
-    }
-    if (config.mirrorX === false) delete config.mirrorX
-    composerDraft.instance_config = JSON.stringify(config, null, 2)
-}
-
-const composerDraftMirrorX = computed({
-    get: () => !!parseInstanceConfig(composerDraft.instance_config).mirrorX,
-    set: (value) => updateComposerDraftInstanceConfig({ mirrorX: !!value })
-})
-
-function toggleComposerMirrorX() {
-    composerDraftMirrorX.value = !composerDraftMirrorX.value
-}
-
-function railOptionKey(rail) {
-    return `${rail.lineId}::${rail.id}`
-}
-
-function findRailOptionByKey(key) {
-    return composerRailOptions.value.find(rail => railOptionKey(rail) === key) || null
-}
-
-function applyRailBindingToComposerDraft(rail) {
-    if (!rail) return
-    const halfLength = numberOrDefault(rail.length, 60) / 2
-    const nextX = Math.min(halfLength, Math.max(-halfLength, numberOrDefault(composerDraft.pos_x, 0)))
-    composerDraft.pos_x = roundComposerNumber(nextX, 2)
-    composerDraft.pos_z = roundComposerNumber(rail.worldZ, 2)
-    composerDraft.line_id = rail.lineId
-    updateComposerDraftInstanceConfig({
-        role: 'transfer_cart',
-        workshop_id: rail.workshopId,
-        railLineId: rail.lineId,
-        railId: rail.id,
-        railName: rail.name
-    })
-}
-
-const composerDraftRailKey = computed({
-    get: () => {
-        const config = parseInstanceConfig(composerDraft.instance_config)
-        if (!config.railLineId || !config.railId) return ''
-        return `${config.railLineId}::${config.railId}`
-    },
-    set: (value) => {
-        const rail = findRailOptionByKey(value)
-        if (rail) applyRailBindingToComposerDraft(rail)
-    }
-})
-
-function findNearestComposerRail(position) {
-    if (!composerRailOptions.value.length) return null
-    const config = parseInstanceConfig(composerDraft.instance_config)
-    const selectedRail = config.railLineId && config.railId
-        ? findRailOptionByKey(`${config.railLineId}::${config.railId}`)
-        : null
-    if (selectedRail) return selectedRail
-    const z = numberOrDefault(position?.z, numberOrDefault(composerDraft.pos_z, 0))
-    return [...composerRailOptions.value].sort((a, b) => Math.abs(a.worldZ - z) - Math.abs(b.worldZ - z))[0] || null
-}
-
-function snapComposerTransferCartToRail(position = {}) {
-    const config = parseInstanceConfig(composerDraft.instance_config)
-    if (composerDraft.model_type !== 'transfer_cart' && config.role !== 'transfer_cart') return
-    const rail = findNearestComposerRail(position)
-    if (!rail) return
-    const halfLength = numberOrDefault(rail.length, 60) / 2
-    const x = numberOrDefault(position.x, numberOrDefault(composerDraft.pos_x, 0))
-    composerDraft.pos_x = roundComposerNumber(Math.min(halfLength, Math.max(-halfLength, x)), 2)
-    composerDraft.pos_y = roundComposerNumber(position.y ?? composerDraft.pos_y, 2)
-    composerDraft.pos_z = roundComposerNumber(rail.worldZ, 2)
-    if (composerDraft.line_id !== rail.lineId) composerDraft.line_id = rail.lineId
-    updateComposerDraftInstanceConfig({
-        role: 'transfer_cart',
-        workshop_id: rail.workshopId,
-        railLineId: rail.lineId,
-        railId: rail.id,
-        railName: rail.name
-    })
-}
-
 // 产线按车间分组
 const linesByWorkshop = computed(() => {
     const map = {}
@@ -6642,21 +5281,6 @@ const visibleFactoryTabs = computed(() => factoryTabs.value.filter(tab => canSel
 function savePointsPage() {
     return saveAllPoints()
 }
-
-async function openAdminSetupStep(step) {
-    if (!step?.tab || !canSelectTab(step.tab)
-        || step.settingsSubpage && !canAdminPage(`settings.${step.settingsSubpage}`)
-        || step.platformSubpage && !canAdminPage(`platform.${step.platformSubpage}`)) return
-    if (factoryTabKeys.value.includes(step.tab)) isFactoryMenuOpen.value = true
-    if (step.settingsSubpage) settingsSubpage.value = step.settingsSubpage
-    if (step.platformSubpage) platformSubpage.value = step.platformSubpage
-    selectAdminTab(step.tab)
-    await nextTick()
-    adminContentRef.value?.scrollTo({ top: 0, behavior: 'smooth' })
-    if (step.tab === 'platform' && step.platformSubpage === 'designer') {
-        requestAnimationFrame(() => window.dispatchEvent(new Event('resize')))
-    }
-}
 </script>
 
 <template>
@@ -6703,35 +5327,18 @@ async function openAdminSetupStep(step) {
                 <button type="button" class="admin-lock-button" aria-label="立即锁定" :title="`立即锁定 · ${adminSession.idleTimeoutMinutes} 分钟无操作后自动锁定；离开前请先保存`" @click="lockAdmin">
                     <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3"/></svg>
                 </button>
-                <AdminHelpGuide @navigate="openAdminSetupStep" />
             </div>
         </header>
 
         <div class="admin-body">
             <!-- 左侧 Tab 导航 -->
             <nav class="admin-nav">
-                <button
-                    v-for="tab in mainTabs.slice(0, 1).filter(tab => canSelectTab(tab.key))"
-                    :key="tab.key"
-                    type="button"
-                    class="nav-item"
-                    :class="{ active: activeTab === tab.key }"
-                    :title="tab.label"
-                    @click="selectAdminTab(tab.key)"
-                >
-                    <span class="nav-icon" aria-hidden="true">
-                        <svg viewBox="0 0 24 24">
-                            <path v-for="(path, index) in (navIconPaths[tab.key] || navIconPaths[tab.icon])" :key="index" :d="path" />
-                        </svg>
-                    </span>
-                    <span class="nav-label">{{ tab.label }}</span>
-                </button>
                 <div v-if="visibleFactoryTabs.length" class="nav-group" :class="{ active: factoryTabKeys.includes(activeTab), open: isFactoryMenuOpen }">
                     <button
                         type="button"
                         class="nav-item nav-group-toggle"
                         :class="{ active: factoryTabKeys.includes(activeTab) }"
-                        title="工厂建模"
+                        title="现场建模"
                         @click="isFactoryMenuOpen = !isFactoryMenuOpen"
                     >
                         <span class="nav-icon" aria-hidden="true">
@@ -6739,7 +5346,7 @@ async function openAdminSetupStep(step) {
                                 <path v-for="(path, index) in navIconPaths.factory" :key="index" :d="path" />
                             </svg>
                         </span>
-                        <span class="nav-label">工厂建模</span>
+                        <span class="nav-label">现场建模</span>
                         <span class="nav-chevron">⌄</span>
                     </button>
                     <Transition name="nav-submenu">
@@ -6766,12 +5373,12 @@ async function openAdminSetupStep(step) {
                 <template v-for="tab in visibleMainTabs.filter(tab => tab.key !== 'factories')" :key="tab.key">
                 <div v-if="tab.key === 'models'" class="nav-group" data-testid="model-library-nav"
                     :class="{ active: modelTabKeys.includes(activeTab), open: isModelsMenuOpen }">
-                    <button type="button" class="nav-item nav-group-toggle" title="模型库"
+                    <button type="button" class="nav-item nav-group-toggle" title="模型资产"
                         :class="{ active: modelTabKeys.includes(activeTab) }"
                         :aria-expanded="isModelsMenuOpen || isAdminNavCollapsed" aria-controls="model-library-submenu"
                         @click="isModelsMenuOpen = !isModelsMenuOpen">
                         <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path v-for="(path, index) in navIconPaths.models" :key="index" :d="path" /></svg></span>
-                        <span class="nav-label">模型库</span><span class="nav-chevron">⌄</span>
+                        <span class="nav-label">模型资产</span><span class="nav-chevron">⌄</span>
                     </button>
                     <Transition name="nav-submenu">
                         <div v-if="isModelsMenuOpen || isAdminNavCollapsed" id="model-library-submenu" class="nav-submenu">
@@ -6785,20 +5392,20 @@ async function openAdminSetupStep(step) {
                 </div>
                 <div v-else-if="tab.key === 'data-center'" class="nav-group" data-testid="data-center-nav"
                     :class="{ active: activeTab === 'data-center', open: isDataCenterMenuOpen }">
-                    <button type="button" class="nav-item nav-group-toggle" title="数据中心"
+                    <button type="button" class="nav-item nav-group-toggle" title="数据与采集"
                         :class="{ active: activeTab === 'data-center' }"
                         :aria-expanded="isDataCenterMenuOpen || isAdminNavCollapsed" aria-controls="data-center-submenu"
                         @click="isDataCenterMenuOpen = !isDataCenterMenuOpen">
                         <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path v-for="(path, index) in navIconPaths.data" :key="index" :d="path" /></svg></span>
-                        <span class="nav-label">数据中心</span><span class="nav-chevron">⌄</span>
+                        <span class="nav-label">数据与采集</span><span class="nav-chevron">⌄</span>
                     </button>
                     <Transition name="nav-submenu">
-                        <div v-if="isDataCenterMenuOpen || isAdminNavCollapsed" id="data-center-submenu" class="nav-submenu" aria-label="数据中心子菜单">
+                        <div v-if="isDataCenterMenuOpen || isAdminNavCollapsed" id="data-center-submenu" class="nav-submenu" aria-label="数据与采集子菜单">
                             <button v-for="child in visibleDataCenterSubpages" :key="child.key" type="button" class="nav-item nav-subitem"
                                 :class="{ active: activeTab === 'data-center' && child.key === (dataCenterSection === 'table-editor' ? 'tables' : dataCenterSection) }"
                                 :aria-current="activeTab === 'data-center' && child.key === (dataCenterSection === 'table-editor' ? 'tables' : dataCenterSection) ? 'page' : undefined"
                                 :title="child.label" :data-data-center-section="child.key" @click="openDataCenterSection(child.key)">
-                                <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path v-for="(path, index) in (navIconPaths[child.key === 'mapping' ? 'points' : child.key === 'monitor' ? 'point-monitor' : child.key === 'tables' ? 'data-tables' : 'data-sources'])" :key="index" :d="path" /></svg></span>
+                                <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path v-for="(path, index) in (navIconPaths[child.key === 'collector' ? 'collector' : child.key === 'mapping' ? 'points' : child.key === 'monitor' ? 'point-monitor' : child.key === 'tables' ? 'data-tables' : 'data-sources'])" :key="index" :d="path" /></svg></span>
                                 <span class="nav-label">{{ child.label }}</span>
                             </button>
                         </div>
@@ -6822,12 +5429,16 @@ async function openAdminSetupStep(step) {
             </nav>
             <button
                 class="nav-collapse-btn"
+                :class="{ 'is-collapsed': isAdminNavCollapsed }"
                 type="button"
+                :aria-expanded="!isAdminNavCollapsed"
                 :title="isAdminNavCollapsed ? '展开导航' : '收起导航'"
                 :aria-label="isAdminNavCollapsed ? '展开导航' : '收起导航'"
                 @click="toggleAdminNavCollapsed"
             >
-                <span class="nav-collapse-icon">{{ isAdminNavCollapsed ? '›' : '‹' }}</span>
+                <span class="nav-collapse-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24"><path d="m14 6-6 6 6 6" /></svg>
+                </span>
             </button>
 
             <!-- 右侧内容区 -->
@@ -7374,13 +5985,14 @@ async function openAdminSetupStep(step) {
                         <span v-if="selectedWorkshopEditor" class="workshop-current-chip">当前：{{ selectedWorkshopEditor.name }}</span>
                     </div>
 
-                    <nav class="workshop-step-nav" aria-label="车间配置步骤">
+                    <nav v-sliding-pill class="workshop-step-nav" aria-label="车间配置步骤">
                         <button
                             v-for="step in workshopManagementSteps"
                             :key="step.key"
                             type="button"
                             :class="{ active: workshopManagementStep === step.key }"
                             :disabled="step.key !== 'list' && !selectedWorkshopEditor"
+                            :title="step.description"
                             @click="selectWorkshopManagementStep(step.key)"
                         >
                             <span class="workshop-step-number">{{ step.number }}</span>
@@ -7394,8 +6006,8 @@ async function openAdminSetupStep(step) {
 
                     <template v-if="workshopManagementStep === 'list'">
                         <div class="spatial-rule-banner">
-                            <strong>统一空间层级</strong>
-                            <span>工厂世界 → 车间（世界位置/边界）→ 产线（车间局部位置）→ 设备（产线局部位置）；围墙直接使用车间局部坐标。</span>
+                            <strong>配置说明</strong>
+                            <span>先在这里新建车间并设定长宽尺寸，再到「车间编排」中直观拖拽摆放产线与设备。</span>
                         </div>
 
                         <div class="form-row workshop-create-row">
@@ -7695,7 +6307,7 @@ async function openAdminSetupStep(step) {
                             </label>
                         </div>
                         <div class="motion-workspace-toolbar">
-                        <nav class="motion-workspace-modes" aria-label="动作动画模式">
+                        <nav class="motion-workspace-modes" v-sliding-pill aria-label="动作动画模式">
                             <button type="button" :class="{ active: motionWorkspaceMode === 'live' }" :aria-pressed="motionWorkspaceMode === 'live'" @click="changeMotionWorkspace('live')">实时联动</button>
                             <button type="button" :class="{ active: motionWorkspaceMode === 'parts' }" :aria-pressed="motionWorkspaceMode === 'parts'" @click="changeMotionWorkspace('parts')">部件动作</button>
                             <button type="button" :class="{ active: motionWorkspaceMode === 'transfer' }" :aria-pressed="motionWorkspaceMode === 'transfer'" @click="changeMotionWorkspace('transfer')">设备联动</button>
@@ -7717,7 +6329,7 @@ async function openAdminSetupStep(step) {
                     </template>
 
                     <div v-if="activeTab === 'models'" class="secondary-page-nav-shell model-step-nav-shell">
-                        <nav class="secondary-page-nav" aria-label="模型库操作步骤">
+                        <nav v-sliding-pill class="secondary-page-nav" aria-label="模型库操作步骤">
                             <button
                                 v-for="(step, index) in MODEL_LIBRARY_STEPS"
                                 :key="step.key"
@@ -7726,6 +6338,7 @@ async function openAdminSetupStep(step) {
                                 :class="{ active: modelLibraryStep === step.key }"
                                 :disabled="!modelLibraryStepAvailable(step.key)"
                                 :aria-current="modelLibraryStep === step.key ? 'step' : undefined"
+                                :title="step.description"
                                 @click="selectModelLibraryStep(step.key)"
                             >
                                 <span class="secondary-page-number">{{ String(index + 1).padStart(2, '0') }}</span>
@@ -7892,20 +6505,13 @@ async function openAdminSetupStep(step) {
                     </div>
                 </div>
 
-                <!-- ======== 用户与权限 ======== -->
-                <div v-if="activeTab === 'users' && adminSession.permissions.manageUsers" class="tab-content users-management-tab">
-                    <h2>用户与权限</h2>
-                    <p class="desc">为现场账户分配大屏查看、启动、投屏和备份权限。账户通过独立列表管理，不再把每个账户的完整编辑表单铺在页面里。</p>
-                    <PlatformUsersSettings />
-                </div>
-
                 <!-- ======== 画面组件配置 ======== -->
                 <div v-if="activeTab === 'platform'" class="tab-content">
-                    <h2>画面组件配置</h2>
-                    <p class="desc">配置画面、地图、加载画面与场景光效。</p>
+                    <h2>大屏画面</h2>
+                    <p class="desc">配置大屏组件布局、集团地图、加载画面与场景光效。</p>
 
                     <div class="secondary-page-nav-shell">
-                        <nav class="secondary-page-nav" aria-label="画面组件设置分类">
+                        <nav v-sliding-pill class="secondary-page-nav" aria-label="画面组件设置分类">
                             <button
                                 v-for="(item, index) in visiblePlatformSubpages"
                                 :key="item.key"
@@ -7913,6 +6519,7 @@ async function openAdminSetupStep(step) {
                                 class="secondary-page-nav-item"
                                 :class="{ active: platformSubpage === item.key }"
                                 :aria-current="platformSubpage === item.key ? 'page' : undefined"
+                                :title="item.description"
                                 @click="selectPlatformSubpage(item.key)"
                             >
                                 <span class="secondary-page-number">{{ String(index + 1).padStart(2, '0') }}</span>
@@ -8164,6 +6771,10 @@ async function openAdminSetupStep(step) {
                 <DataCenterWorkspace v-if="activeTab === 'data-center'" ref="dataCenterRef" :factory-id="dataCenterFactoryId" :devices="devices" :active-section="dataCenterSection"
                     :sections="visibleDataCenterSubpages" :can-edit="canAdminPage('settings.database', 'edit')"
                     :can-delete="canAdminPage('settings.database', 'delete')" :confirm="confirm" @navigate="selectDataCenterSection">
+                    <div v-if="dataCenterSection === 'collector' && canAdminPage('settings.data')" class="tab-content" data-testid="data-center-collector">
+                        <CollectorRuntimePanel :confirm="confirm" :alert="alert" @open-plugins="openSettingsSubpage('plugins')" />
+                        <FactoryCollectionSettings />
+                    </div>
                     <DataSourceWorkspace v-if="['sources','table-editor'].includes(dataCenterSection) && canAdminPage('settings.database')" ref="dataCenterSourceRef"
                         :mode="dataCenterSection === 'table-editor' ? 'datasets' : 'connections'"
                         :connections="dataSourceConnections" :draft="dataSourceEditor"
@@ -8173,7 +6784,6 @@ async function openAdminSetupStep(step) {
                         @save="saveExternalDataSource" @remove="removeExternalDataSource" @open-plc="selectAdminTab('devices')" />
                 <!-- ======== 点位映射 ======== -->
                 <div v-if="isPointMappingWorkspace" class="tab-content" data-testid="points-workspace">
-
                     <p class="desc">配置点位名称、PLC 地址和采集周期。报警点位名称即报警文本，触发条件在同一行设置。</p>
 
                     <div class="form-row points-filter-toolbar">
@@ -8554,11 +7164,11 @@ async function openAdminSetupStep(step) {
 
                 <!-- ======== 系统设置 ======== -->
                 <div v-if="activeTab === 'settings'" class="tab-content">
-                    <h2>系统设置</h2>
-                    <p class="desc">配置运行和系统维护；数据源、数据表与点位配置已统一到数据中心。</p>
+                    <h2>系统与扩展</h2>
+                    <p class="desc">管理离线扩展插件、运行与画质、数据库备份、项目迁移、用户安全及授权版本。</p>
 
                     <div class="secondary-page-nav-shell">
-                        <nav class="secondary-page-nav" aria-label="系统设置分类">
+                        <nav v-sliding-pill class="secondary-page-nav" aria-label="系统与扩展分类">
                             <button
                                 v-for="(item, index) in visibleSettingsSubpages"
                                 :key="item.key"
@@ -8566,11 +7176,12 @@ async function openAdminSetupStep(step) {
                                 class="secondary-page-nav-item"
                                 :class="{ active: settingsSubpage === item.key }"
                                 :aria-current="settingsSubpage === item.key ? 'page' : undefined"
+                                :title="item.description"
                                 @click="selectSettingsSubpage(item.key)"
                             >
                                 <span class="secondary-page-number">{{ String(index + 1).padStart(2, '0') }}</span>
                                 <span class="secondary-page-copy">
-                                    <strong>{{ item.label }}</strong>
+                                    <strong>{{ item.key === 'runtime' && (castState.ffmpegAvailable || castState.casting) ? '运行、投屏与画质' : item.label }}</strong>
                                     <small>{{ item.description }}</small>
                                 </span>
                                 <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m7.5 4.75 5.25 5.25-5.25 5.25" /></svg>
@@ -8578,10 +7189,20 @@ async function openAdminSetupStep(step) {
                         </nav>
                     </div>
 
-                    <AdminSecuritySettings v-if="settingsSubpage === 'security' && adminSession.permissions.manageUsers" />
+                    <ExtensionPluginsPanel
+                        v-if="settingsSubpage === 'plugins'"
+                        :confirm="confirm"
+                        @open-collector="openDataCenterSection('collector')"
+                        @open-cast="selectSettingsSubpage('runtime')"
+                        @cast-changed="loadCastDevices"
+                        @collector-changed="loadEngineStatus"
+                    />
+
+                    <UsersAndSecuritySettings v-if="settingsSubpage === 'security' && adminSession.permissions.manageUsers" />
 
                     <ProjectMigrationSettings v-if="settingsSubpage === 'migration' && canAdminPage('settings.migration')" />
 
+                    <template v-if="false">
                     <!-- 引擎运行状态 -->
                     <div v-if="!['migration', 'database', 'data'].includes(settingsSubpage)" class="engine-status-card" :class="'status-' + engineStatus.plcStatus?.status">
                         <div class="engine-status-header">
@@ -8595,6 +7216,7 @@ async function openAdminSetupStep(step) {
                             <span v-if="engineStatus.collectorStatus?.lastFrameAt">最近帧：{{ new Date(engineStatus.collectorStatus.lastFrameAt).toLocaleTimeString() }}</span>
                         </div>
                     </div>
+                    </template>
 
                     <div v-show="settingsSubpage === 'license'" class="settings-section secondary-page-panel license-settings-panel">
                         <div class="license-heading-row">
@@ -8665,7 +7287,7 @@ async function openAdminSetupStep(step) {
 
                         <!-- ===== 数据库部署配置 ===== -->
                         <div v-show="settingsSubpage === 'database'" class="settings-section secondary-page-panel">
-                            <nav class="database-section-tabs" role="tablist" aria-label="数据库与备份分类">
+                            <nav v-sliding-pill class="database-section-tabs" role="tablist" aria-label="数据库与备份分类">
                                 <button v-for="(tab, index) in databaseSectionTabs" :id="`database-tab-${tab.key}`" :key="tab.key"
                                     type="button" role="tab" :aria-selected="databaseSection === tab.key"
                                     :aria-controls="`database-panel-${tab.key}`" :tabindex="databaseSection === tab.key ? 0 : -1"
@@ -8997,16 +7619,16 @@ async function openAdminSetupStep(step) {
                             <p v-if="databaseSection === 'site' && !siteBackupStatus.supported" id="database-panel-site" role="tabpanel" aria-labelledby="database-tab-site" class="empty-hint">当前整站灾备服务不可用。</p>
                         </div>
 
-                        <!-- ===== 运行与投屏 ===== -->
+                        <!-- ===== 运行与画质 ===== -->
                         <div v-show="settingsSubpage === 'runtime'" class="settings-section runtime-settings-section secondary-page-panel">
-                            <h3 class="section-title">运行与投屏</h3>
+                            <h3 class="section-title">{{ castState.ffmpegAvailable || castState.casting ? '运行、投屏与画质' : '运行与画质' }}</h3>
 
-                            <!-- 主路径：像手机投屏一样，直接选局域网里的电视 -->
-                            <section class="cast-device-panel">
+                            <!-- 仅在已安装局域网电视投屏插件（或正在投屏）时显示投屏面板 -->
+                            <section v-if="canAdminPage('settings.runtime') && (castState.ffmpegAvailable || castState.casting)" class="cast-device-panel">
                                 <div class="cast-panel-heading">
                                     <div>
-                                        <strong>局域网电视</strong>
-                                        <p>电脑与电视连接同一路由器后，可直接搜索支持 DLNA / 多屏互动的电视并投送 Unity 大屏。</p>
+                                        <strong>局域网电视投屏</strong>
+                                        <p>电脑与电视连接同一路由器后，可搜索支持 DLNA / 多屏互动的电视并无线投送实时大屏。</p>
                                     </div>
                                     <div class="cast-panel-actions">
                                         <span class="runtime-badge" :class="castState.casting ? 'is-supported' : 'is-muted'">
@@ -9039,12 +7661,6 @@ async function openAdminSetupStep(step) {
                                         @click="stopCast"
                                     >停止投屏</button>
                                 </div>
-
-                                <p v-if="castState.loaded && castState.ffmpegChecked && !castState.ffmpegAvailable" class="cast-warning">
-                                    内置投屏编码器没有准备好，电视投屏按钮暂时不可用。正式安装包会自动内置；开发环境请在
-                                    <code>desktop</code> 目录执行 <code>npm run prepare:ffmpeg</code>，等待几秒后重新搜索。
-                                    <template v-if="castState.ffmpegError">检测结果：{{ castState.ffmpegError }}。</template>
-                                </p>
 
                                 <ul v-if="castState.devices.length" class="cast-device-list">
                                     <li v-for="device in castState.devices" :key="device.id" class="cast-device-row" :class="{ 'is-active': castingDeviceId === device.id, 'is-remembered': device.remembered }">
@@ -9090,7 +7706,7 @@ async function openAdminSetupStep(step) {
                                 <p v-if="castState.ignoredCount" class="runtime-help">已自动排除 {{ castState.ignoredCount }} 个本机或虚拟媒体设备。</p>
                             </section>
 
-                            <div class="runtime-settings-grid">
+                            <div v-if="canAdminPage('settings.runtime')" class="runtime-settings-grid">
                                 <section class="runtime-card">
                                     <div class="runtime-card-heading">
                                         <div>
@@ -9102,62 +7718,63 @@ async function openAdminSetupStep(step) {
                                         </span>
                                     </div>
                                     <label class="runtime-toggle-row">
-                                        <input v-model="runtimeSettings.auto_start_enabled" type="checkbox" :disabled="!runtimeSettings.auto_start_supported"  v-permission="{ page: controlPermissionPage, action: 'edit' }"/>
+                                        <input v-model="runtimeSettings.auto_start_enabled" type="checkbox" :disabled="!runtimeSettings.auto_start_supported"  v-permission="{ page: 'settings.runtime', action: 'edit' }"/>
                                         <span class="runtime-toggle-track"><span></span></span>
                                         <span>{{ runtimeSettings.auto_start_enabled ? '已开启' : '已关闭' }}</span>
                                     </label>
                                     <p class="runtime-help">
                                         安装版保存后由桌面程序立即同步到 Windows 登录项；开发环境只保存配置，不会修改当前电脑的自启动项。
                                     </p>
-                                    <button class="btn btn-primary runtime-save-button" type="button" @click="saveRuntimeSettings" :disabled="runtimeSaving" v-permission="{ page: controlPermissionPage, action: 'edit' }">
-                                        {{ runtimeSaving ? '保存中...' : '保存运行配置' }}
-                                    </button>
                                     <p v-if="runtimeMessage" class="runtime-message">{{ runtimeMessage }}</p>
                                 </section>
                             </div>
-                        </div>
 
-                        <!-- ===== Unity 原生客户端画质 ===== -->
-                        <div v-show="settingsSubpage === 'performance'" class="settings-section secondary-page-panel">
-                            <h3 class="section-title">Unity 原生客户端画质</h3>
-                            <div class="settings-grid">
-                                <label>现场电脑画质档位
-                                    <select v-model="qualitySelection" class="input" aria-label="现场电脑画质档位" v-permission="{ page: controlPermissionPage, action: 'edit' }">
-                                        <option value="auto">自动识别（推荐）</option>
-                                        <option value="integrated_gpu">核显稳定档</option>
-                                        <option value="balanced">均衡专业档</option>
-                                        <option value="showcase">展示高画质档</option>
-                                    </select>
-                                </label>
+                            <div v-if="canAdminPage('settings.performance')" class="runtime-settings-grid" style="margin-top: 16px;">
+                                <section class="runtime-card">
+                                    <div class="runtime-card-heading">
+                                        <div>
+                                            <strong>Unity 原生客户端画质</strong>
+                                            <p>按现场电脑显卡规格调整渲染档位，与大屏和 F1 / F2 / F3 同步。</p>
+                                        </div>
+                                    </div>
+                                    <div class="settings-grid" style="margin-top: 12px;">
+                                        <label>现场电脑画质档位
+                                            <select v-model="qualitySelection" class="input" aria-label="现场电脑画质档位" v-permission="{ page: 'settings.performance', action: 'edit' }">
+                                                <option value="auto">自动识别（推荐）</option>
+                                                <option value="integrated_gpu">核显稳定档</option>
+                                                <option value="balanced">均衡专业档</option>
+                                                <option value="showcase">展示高画质档</option>
+                                            </select>
+                                        </label>
+                                    </div>
+                                    <div class="mode-hint render-profile-hint">
+                                        <template v-if="qualitySelection === 'integrated_gpu'">
+                                            <p><strong>核显稳定档：</strong>降低内部渲染分辨率、附加灯阴影和反射开销，模型面数与贴图内容不变。</p>
+                                        </template>
+                                        <template v-else-if="qualitySelection === 'balanced'">
+                                            <p><strong>均衡专业档：</strong>完整 PBR、4× MSAA、专业后处理与中距离阴影，适合开发机和普通独显。</p>
+                                        </template>
+                                        <template v-else-if="qualitySelection === 'showcase'">
+                                            <p><strong>展示高画质档：</strong>更高内部渲染比例、远距离阴影与反射，适合展厅高性能电脑。</p>
+                                        </template>
+                                        <template v-else>
+                                            <p><strong>自动识别：</strong>按显卡名称和显存选择档位。</p>
+                                        </template>
+                                        <p>保存后下次启动继续生效。</p>
+                                    </div>
+                                </section>
                             </div>
-                            <div class="mode-hint render-profile-hint">
-                                <template v-if="qualitySelection === 'integrated_gpu'">
-                                    <p><strong>核显稳定档：</strong>降低内部渲染分辨率、附加灯阴影和反射开销，模型面数与贴图内容不变。</p>
-                                </template>
-                                <template v-else-if="qualitySelection === 'balanced'">
-                                    <p><strong>均衡专业档：</strong>完整 PBR、4× MSAA、专业后处理与中距离阴影，适合开发机和普通独显。</p>
-                                </template>
-                                <template v-else-if="qualitySelection === 'showcase'">
-                                    <p><strong>展示高画质档：</strong>更高内部渲染比例、远距离阴影与反射，适合展厅高性能电脑。</p>
-                                </template>
-                                <template v-else>
-                                    <p><strong>自动识别：</strong>按显卡名称和显存选择档位。</p>
-                                </template>
-                                <p>与大屏和 F1 / F2 / F3 同步，保存后保留设置。</p>
-                            </div>
-                        </div>
 
-                        <!-- ===== 数据通路选择 ===== -->
-                        <div v-show="settingsSubpage === 'data'" class="settings-section secondary-page-panel">
-                            <CollectorRuntimePanel v-if="settingsSubpage === 'data'" :confirm="confirm" />
-                            <FactoryCollectionSettings v-if="settingsSubpage === 'data'" />
+                            <UnsavedChangesBar
+                                :dirty="runtimeAndQualityDirty"
+                                :saving="runtimeSaving"
+                                :can-save="runtimeAndQualityCanSave"
+                                message="运行或画质参数尚未保存"
+                                save-label="保存运行与画质"
+                                @save="saveRuntimeAndQuality"
+                                @discard="discardRuntimeAndQuality"
+                            />
                         </div>
-
-                        <button
-                            v-if="settingsSubpage === 'performance'"
-                            @click="saveSettings(currentPermissionPage)"
-                            class="btn btn-primary secondary-page-save"
-                         v-permission="{ page: controlPermissionPage, action: 'edit' }">保存当前参数</button>
                     </div>
                 </div>
 
@@ -9381,12 +7998,17 @@ async function openAdminSetupStep(step) {
 }
 
 .admin-nav {
-    width: var(--admin-nav-width); flex: 0 0 var(--admin-nav-width); background: rgba(245, 245, 247, 0.6);
-    border-right: 1px solid rgba(0, 0, 0, 0.08);
+    width: var(--admin-nav-width); flex: 0 0 var(--admin-nav-width); background: #f8fafd;
+    border-right: 1px solid #e1e7f0;
     padding: 18px 12px 24px; overflow-y: auto; overflow-x: hidden;
+    scrollbar-width: thin; scrollbar-color: #cfdbe9 transparent;
     display: flex; flex-direction: column; gap: 4px;
-    transition: width 0.22s ease, padding 0.22s ease;
+    transition: width 0.24s cubic-bezier(0.22, 1, 0.36, 1), flex-basis 0.24s cubic-bezier(0.22, 1, 0.36, 1), padding 0.24s cubic-bezier(0.22, 1, 0.36, 1);
 }
+.admin-nav::-webkit-scrollbar { width: 6px; }
+.admin-nav::-webkit-scrollbar-track { background: transparent; }
+.admin-nav::-webkit-scrollbar-thumb { background: #cfdbe9; border-radius: 999px; border: 1px solid transparent; background-clip: content-box; }
+.admin-nav::-webkit-scrollbar-thumb:hover { background: #93b4de; background-clip: content-box; }
 .nav-item {
     appearance: none;
     border: 0;
@@ -9413,25 +8035,17 @@ async function openAdminSetupStep(step) {
     transition: opacity var(--ui-motion-fast) var(--ui-ease), transform var(--ui-motion-fast) var(--ui-ease);
 }
 .nav-collapse-btn {
-    appearance: none;
-    position: absolute;
-    left: calc(var(--admin-nav-width) - 18px);
-    top: 50%;
-    z-index: 30;
-    width: 36px;
-    height: 44px;
-    padding: 0;
-    transform: translateY(-50%);
-    justify-content: center;
-    display: flex;
-    align-items: center;
-    color: #6e6e73;
-    background: rgba(255, 255, 255, 0.72);
-    border: 1px solid rgba(0, 0, 0, 0.06);
-    border-radius: 9px;
-    cursor: pointer;
-    transition: left 0.22s ease, background 0.2s ease, color 0.2s ease;
+    appearance: none; position: absolute; left: calc(var(--admin-nav-width) - 1px); top: 50%; z-index: 30;
+    width: 20px; height: 56px; padding: 0; transform: translateY(-50%);
+    display: flex; align-items: center; justify-content: center;
+    color: #5b6d85; background: linear-gradient(180deg, #ffffff 0%, #f5f9ff 100%);
+    border: 1px solid #dce5f0; border-left: 0; border-radius: 0 11px 11px 0;
+    box-shadow: 3px 0 12px rgba(27, 47, 79, 0.06), 0 1px 3px rgba(27, 47, 79, 0.04); cursor: pointer;
+    transition: left 0.24s cubic-bezier(0.22, 1, 0.36, 1), width 0.18s cubic-bezier(0.22, 1, 0.36, 1), background 0.18s ease, border-color 0.18s ease, color 0.18s ease, box-shadow 0.18s ease;
 }
+.nav-collapse-btn:hover { width: 24px; color: #2563eb; border-color: #a9c6ee; background: linear-gradient(180deg, #ffffff 0%, #edf4ff 100%); box-shadow: 4px 0 16px rgba(37, 99, 235, 0.14), 0 2px 6px rgba(27, 47, 79, 0.06); }
+.nav-collapse-btn:active { width: 22px; background: #e6f0ff; }
+.nav-collapse-btn:focus-visible { outline: 2px solid #83adf5; outline-offset: 2px; }
 .nav-group {
     display: flex;
     flex-direction: column;
@@ -9474,7 +8088,6 @@ async function openAdminSetupStep(step) {
     padding-bottom: 8px;
     font-size: calc(13px * var(--admin-font-scale, 1));
 }
-.nav-collapse-btn:hover,
 .nav-item:hover { color: #1d1d1f; background: rgba(255, 255, 255, .74); box-shadow: 0 5px 16px rgba(15, 23, 42, .07); }
 .nav-item:hover { transform: translateX(2px); }
 .nav-item.active {
@@ -9503,9 +8116,8 @@ async function openAdminSetupStep(step) {
     stroke-linecap: round;
     stroke-linejoin: round;
 }
-.nav-collapse-icon {
-    font-size: calc(22px * var(--admin-font-scale, 1));
-}
+.nav-collapse-icon svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1); }
+.nav-collapse-btn.is-collapsed .nav-collapse-icon svg { transform: rotate(180deg); }
 .nav-label {
     min-width: 0;
     overflow: hidden;
@@ -9526,16 +8138,10 @@ async function openAdminSetupStep(step) {
     padding: 10px;
     width: 44px;
 }
-.admin-container.nav-collapsed .nav-collapse-btn {
-    left: calc(var(--admin-nav-width) - 18px);
-}
 .admin-container.nav-collapsed .nav-group,
 .admin-container.nav-collapsed .nav-submenu {
     align-items: center;
     padding-left: 0;
-}
-.admin-container.nav-collapsed .nav-collapse-btn {
-    height: 44px;
 }
 .admin-container.nav-collapsed .nav-label,
 .admin-container.nav-collapsed .nav-chevron {

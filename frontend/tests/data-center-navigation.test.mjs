@@ -6,8 +6,9 @@ const panel = await readFile(new URL('../src/views/AdminPanel.vue', import.meta.
 const center = await readFile(new URL('../src/views/admin/components/DataCenterWorkspace.vue', import.meta.url), 'utf8')
 
 test('data-center is a first-level sidebar group whose child destinations reuse existing grants', () => {
-  assert.equal(adminMainTabs().find(page => page.key === 'data-center').label, '数据中心')
+  assert.equal(adminMainTabs().find(page => page.key === 'data-center').label, '数据与采集')
   const destinations = adminSubpages('data-center')
+  assert.equal(destinations.find(page => page.key === 'collector').permissionKey, 'settings.data')
   assert.equal(destinations.find(page => page.key === 'mapping').permissionKey, 'points')
   assert.equal(destinations.find(page => page.key === 'monitor').permissionKey, 'point-monitor')
   assert.equal(destinations.some(page => page.key === 'alarms'), false)
@@ -39,8 +40,8 @@ test('submenu changes and factory switches protect metadata, source and live/cac
   assert.doesNotMatch(panel, /database-panel-sources|label: '外部数据源'/)
 })
 
-test('the four data center subpages no longer repeat the shared title and introductory flow banner', () => {
-  assert.equal(adminSubpages('data-center').length, 4)
+test('the five data center subpages no longer repeat the shared title and introductory flow banner', () => {
+  assert.equal(adminSubpages('data-center').length, 5)
   assert.doesNotMatch(center, /center-heading|center-title|center-symbol|center-flow|先整理好数据，再轻松搭建画面|数据使用流程/)
   assert.match(center, /aria-label="数据表"/)
   assert.match(center, /:aria-label="activeRegionLabel"/)

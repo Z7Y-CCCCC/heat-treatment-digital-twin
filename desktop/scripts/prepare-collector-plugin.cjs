@@ -8,8 +8,8 @@ function buildCommit(source) {
     if (/^[a-f0-9]{40}$/.test(process.env.GITHUB_SHA || '')) return process.env.GITHUB_SHA;
     try { return require('node:child_process').execFileSync('git',['rev-parse','HEAD'],{cwd:source,windowsHide:true,stdio:['ignore','pipe','ignore'],encoding:'utf8'}).trim(); } catch { return ''; }
 }
-// Independent service distribution, no Unity, Electron or WebView binary.
-const RESOURCE_NAMES = ['backend', 'backend-dependencies.tar', 'runtime', 'mysql', 'shared', 'licensing', 'templates', 'ffmpeg'];
+// Independent service distribution, no Unity, Electron, WebView or desktop-only FFmpeg binary.
+const RESOURCE_NAMES = ['backend', 'backend-dependencies.tar', 'runtime', 'mysql', 'shared', 'licensing', 'templates'];
 function inventory(root) {
     const files = [];
     function walk(dir) {
@@ -42,8 +42,15 @@ function prepareCollectorPlugin(displayResources, destination, source = project)
 
     for (const name of ['安装采集服务.ps1', 'installer-process.ps1', '采集运行中心.cmd', 'collector-operations.ps1']) fs.copyFileSync(path.join(source, 'desktop', name), path.join(destination, name));
     for (const name of ['Install-CollectorPlugin.ps1', '安装采集插件.cmd', 'README.md']) fs.copyFileSync(path.join(source, 'desktop', 'collector-plugin', name), path.join(destination, name));
-    fs.writeFileSync(path.join(destination, 'plugin-manifest.json'), JSON.stringify({ product: 'collector-plugin', version: require(path.join(source, 'desktop', 'package.json')).version, buildSourceCommit: buildCommit(source),
-        files: inventory(destination) }, null, 2));
+    fs.writeFileSync(path.join(destination, 'plugin-manifest.json'), JSON.stringify({
+        schemaVersion: 2,
+        pluginId: 'collector',
+        product: 'collector-plugin',
+        name: '现场 PLC 采集插件',
+        version: require(path.join(source, 'desktop', 'package.json')).version,
+        buildSourceCommit: buildCommit(source),
+        files: inventory(destination)
+    }, null, 2));
     return destination;
 }
 if (require.main === module) console.log(prepareCollectorPlugin(path.resolve(process.argv[2]), path.resolve(process.argv[3])));

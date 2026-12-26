@@ -80,6 +80,7 @@ test('collector plugin gets an independent, complete resource tree without Unity
     const target=prepareCollectorPlugin(display,path.join(directory,'plugin'),source);
     assert.equal(fs.existsSync(path.join(target,'resources','native-client')),false);
     assert.equal(fs.existsSync(path.join(target,'resources','frontend')),false,'Collector package must not include display/admin UI');
+    assert.equal(fs.existsSync(path.join(target,'resources','ffmpeg')),false,'Collector package must not include desktop screen-cast FFmpeg');
     assert.equal(collectorAvailable(path.join(target,'resources','backend','services')),true);
     assert.deepEqual(fs.readFileSync(path.join(target,'resources','backend','scripts','generate-voice.ps1')),fs.readFileSync(path.join(root,'backend','scripts','generate-voice.ps1')));
     assert.deepEqual(fs.readdirSync(path.join(target,'resources','backend','scripts')),['generate-voice.ps1']);

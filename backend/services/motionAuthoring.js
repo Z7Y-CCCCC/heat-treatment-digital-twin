@@ -3,7 +3,7 @@
 // evaluation, Unity project edit, Blender installation or customer GLB rewrite.
 const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
 let mathLibrary;
-const math = () => mathLibrary ||= require('three'); // load only while authoring, not for ordinary collection/config reads
+const math = () => mathLibrary ||= require('../utils/math3d'); // lightweight 3D math without bundling Three.js
 const { canonicalJson } = require('./deviceInspection');
 const { renameAtomicSync, isTransientRenameError } = require('../utils/atomicRename');
 const fail = (message, statusCode = 400) => Object.assign(new Error(message), { statusCode });

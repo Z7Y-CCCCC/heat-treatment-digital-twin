@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { normalizeParameterDefinitions } from '../../../../../shared/dashboardParameters.mjs'
 import { SOFTWARE_METHODS } from '../../../runtime/dashboardIntegration.js'
+import { vSlidingPill } from '../../../directives/slidingPill.js'
 const props = defineProps({ definitions:Array, api:Object, run:Function, readonly:Boolean, views:Array, widgets:Array, devices:Array })
 const emit = defineEmits(['close','apply'])
 const tab = ref('parameters'), rows = ref(JSON.parse(JSON.stringify(props.definitions || [])))
@@ -47,7 +48,7 @@ onUnmounted(()=>{off.forEach(unsubscribe=>unsubscribe());if(previousFocus?.isCon
   <div class="integration-mask" @pointerdown.self.prevent>
     <section ref="panelRef" class="integration-panel" role="dialog" aria-modal="true" aria-label="接口与参数" @keydown.esc.stop="emit('close')" @keydown.tab="trapTab">
       <header><div><h3>接口与参数</h3><p>参数联动 · 画面调用</p></div><button ref="closeRef" class="close" aria-label="关闭接口与参数" @click="emit('close')">×</button></header>
-      <nav role="tablist" aria-label="接口设置"><button role="tab" :aria-selected="tab==='parameters'" :class="{active:tab==='parameters'}" @click="tab='parameters'">全局参数 <small>{{rows.length}}</small></button><button role="tab" :aria-selected="tab==='software'" :class="{active:tab==='software'}" @click="tab='software'">软件接口</button></nav>
+      <nav v-sliding-pill role="tablist" aria-label="接口设置"><button role="tab" :aria-selected="tab==='parameters'" :class="{active:tab==='parameters'}" @click="tab='parameters'">全局参数 <small>{{rows.length}}</small></button><button role="tab" :aria-selected="tab==='software'" :class="{active:tab==='software'}" @click="tab='software'">软件接口</button></nav>
       <div v-if="tab==='parameters'" class="parameter-body" role="tabpanel">
         <div class="section-head"><span>供筛选组件、数据集请求和页面事件共用</span><button :disabled="readonly || rows.length>=32" @click="add">＋ 添加参数</button></div>
         <div class="parameter-table"><table><thead><tr><th>标识</th><th>名称</th><th>类型</th><th>默认值</th><th></th></tr></thead><tbody><tr v-for="(row,index) in rows" :key="index"><td><input v-model.trim="row.key" :disabled="readonly" :aria-label="`参数标识 ${index+1}`" /></td><td><input v-model="row.label" :disabled="readonly" :aria-label="`参数名称 ${index+1}`" /></td><td><select v-model="row.type" :disabled="readonly" :aria-label="`参数类型 ${index+1}`" @change="row.defaultValue=row.type==='boolean'?false:row.type==='number'?0:''"><option value="string">文本</option><option value="number">数值</option><option value="boolean">布尔</option><option value="date">日期</option></select></td><td><select v-if="row.type==='boolean'" v-model="row.defaultValue" :disabled="readonly" :aria-label="`参数默认值 ${index+1}`"><option :value="true">是</option><option :value="false">否</option></select><input v-else v-model="row.defaultValue" :type="row.type==='number'?'number':row.type==='date'?'date':'text'" :disabled="readonly" :aria-label="`参数默认值 ${index+1}`" /></td><td><button class="delete" :disabled="readonly" :aria-label="`删除参数 ${index+1}`" @click="rows.splice(index,1)">×</button></td></tr></tbody></table><div v-if="!rows.length" class="empty">暂无全局参数</div></div>

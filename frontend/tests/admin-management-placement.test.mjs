@@ -59,11 +59,11 @@ test('device form removes the unfinished template selector without clearing lega
   assert.match(panel, /buildDevicePayloadForSave\(\{ \.\.\.editingDevice,/)
 })
 
-test('header removes the long title and ends with an accessible icon-only lock followed by the guide', async () => {
+test('header removes the long title and help guide, ending with an accessible icon-only lock', async () => {
   const panel = await source('../src/views/AdminPanel.vue')
   const header = panel.slice(panel.indexOf('<header class="admin-header"'), panel.indexOf('</header>', panel.indexOf('<header class="admin-header"')))
-  assert.doesNotMatch(header, /数字孪生后台配置管理|<h1/)
-  assert.match(header, /<AdminConnectionStatus[\s\S]*:summary="deviceConnectionSummary"[\s\S]*class="admin-lock-button" aria-label="立即锁定"[\s\S]*<AdminHelpGuide[^>]*\/\s*>\s*<\/div>\s*$/)
+  assert.doesNotMatch(header, /数字孪生后台配置管理|<h1|AdminHelpGuide/)
+  assert.match(header, /<AdminConnectionStatus[\s\S]*:summary="deviceConnectionSummary"[\s\S]*class="admin-lock-button" aria-label="立即锁定"[\s\S]*<\/button>\s*<\/div>\s*$/)
   const lock = header.match(/<button[^>]*class="admin-lock-button"[\s\S]*?<\/button>/)?.[0]
   assert.ok(lock)
   assert.match(lock, /@click="lockAdmin"/)
@@ -72,15 +72,11 @@ test('header removes the long title and ends with an accessible icon-only lock f
   assert.match(panel, /\.admin-lock-button\s*\{[^}]*width: 36px; height: 36px; padding: 0/)
 })
 
-test('header omits the configuration-order strip but retains connection, reading, locking and help navigation', async () => {
+test('header omits the configuration-order strip and retired help guide while retaining connection, reading, and locking', async () => {
   const panel = await source('../src/views/AdminPanel.vue')
-  assert.doesNotMatch(panel, /adminSetupFlow|admin-setup-flow|admin-setup-step|推荐配置顺序|配置顺序/)
+  assert.doesNotMatch(panel, /adminSetupFlow|admin-setup-flow|admin-setup-step|推荐配置顺序|配置顺序|AdminHelpGuide|openAdminSetupStep/)
   const header = panel.slice(panel.indexOf('<header class="admin-header"'), panel.indexOf('</header>', panel.indexOf('<header class="admin-header"')))
-  assert.match(header, /<AdminConnectionStatus[\s\S]*<AdminReadingSettings\s*\/>[\s\S]*@click="lockAdmin"[\s\S]*<AdminHelpGuide @navigate="openAdminSetupStep"/)
-  const navigate = panel.slice(panel.indexOf('async function openAdminSetupStep(step)'), panel.indexOf('</script>', panel.indexOf('async function openAdminSetupStep(step)')))
-  assert.match(navigate, /canSelectTab\(step\.tab\)/)
-  assert.match(navigate, /canAdminPage\(`settings\.\$\{step\.settingsSubpage\}`\)/)
-  assert.match(navigate, /selectAdminTab\(step\.tab\)/)
+  assert.match(header, /<AdminConnectionStatus[\s\S]*<AdminReadingSettings\s*\/>[\s\S]*@click="lockAdmin"/)
 })
 
 test('live animation hierarchy target is rendered at the page-heading right and only for live mode', async () => {
@@ -171,9 +167,10 @@ test('model importing is an asset-toolbar action, with no duplicate lower naviga
   assert.match(panel, /<ModelPlacementMenu[^>]*@change="saveModelPlacement"/)
 })
 
-test('factory controls and account permissions occupy standalone admin pages', async () => {
+test('factory controls and account permissions occupy unified 5-trunk admin pages', async () => {
   const panel = await source('../src/views/AdminPanel.vue')
   const security = await source('../src/views/admin/components/AdminSecuritySettings.vue')
+  const usersAndSecurity = await source('../src/views/admin/components/UsersAndSecuritySettings.vue')
   const users = await source('../src/views/admin/components/PlatformUsersSettings.vue')
   const unifiedDesigner = await source('../src/views/admin/components/UnifiedDashboardDesigner.vue')
   const factoryStart = panel.indexOf('<!-- ======== 工厂与区域管理 ======== -->')
@@ -182,13 +179,16 @@ test('factory controls and account permissions occupy standalone admin pages', a
   assert.ok(factoryStart >= 0 && platformStart > factoryStart && settingsStart > platformStart)
   assert.match(panel.slice(factoryStart, platformStart), /<FactoryLocationSettings\s*\/>/)
   assert.doesNotMatch(panel.slice(factoryStart, platformStart), /<GroupPortalSettings\s*\/>/)
-  assert.match(panel.slice(factoryStart, platformStart), /activeTab === 'users'.*manageUsers/s)
-  const { adminMainTabs } = await import('../../shared/adminPages.mjs')
+  assert.match(panel.slice(settingsStart), /<UsersAndSecuritySettings[\s\S]*manageUsers/)
+  assert.match(usersAndSecurity, /<PlatformUsersSettings/)
+  assert.match(usersAndSecurity, /<AdminSecuritySettings/)
+  const { adminMainTabs, adminNavPages } = await import('../../shared/adminPages.mjs')
   const tabs = adminMainTabs()
   assert.equal(tabs.some(page => page.key === 'composer'), false, 'workshop arrangement belongs under factory modelling, not at the top level')
+  assert.equal(adminNavPages('factory')[0].key, 'factories')
   assert.match(panel, /adminMainTabs\(adminPageCatalog\.value\)/)
   assert.doesNotMatch(panel.slice(factoryStart, platformStart), /factory-hierarchy-note/)
-  assert.equal(tabs.find(page => page.key === 'users').label, '用户与权限')
+  assert.equal(tabs.some(page => page.key === 'users'), false, 'users is consolidated under settings security')
   assert.doesNotMatch(panel.slice(platformStart, settingsStart), /<FactoryLocationSettings/)
   assert.match(panel.slice(platformStart, settingsStart), /<UnifiedDashboardDesigner/)
   assert.doesNotMatch(panel.slice(platformStart, settingsStart), /map-design-details/)
@@ -237,7 +237,7 @@ test('factory display switch has no default/runtime restriction and acquisition 
   assert.doesNotMatch(directory, /toggleBlockedReason|默认工厂不能停用|请先切换运行工厂|请先切换编辑工厂/)
   assert.match(directory, /<th>大屏显示<\/th>/)
   assert.doesNotMatch(hierarchy, /filter\(factory => factory.enabled\)/)
-  assert.match(panel, /<FactoryCollectionSettings v-if="settingsSubpage === 'data'"/)
+  assert.match(panel, /dataCenterSection === 'collector'[\s\S]*<FactoryCollectionSettings/)
   assert.match(collection, /adminApi.setFactoryCollection/)
   assert.match(collection, /canAdminPage\('settings.data', 'edit'\)/)
   assert.doesNotMatch(collection, /updateFactory\(|activateFactory\(|restartEngine/)

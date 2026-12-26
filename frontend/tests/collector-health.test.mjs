@@ -16,16 +16,16 @@ test('external-interface mode is not shown as a failed PLC or silently remapped 
   assert.match(component, /pluginInstalled===false/); assert.match(component, /changeSource\('external'\)/)
 })
 
-test('collector health is a registered settings page; read does not grant mode writes', () => {
-  const page = adminSubpages('settings').find(p => p.key === 'data')
-  assert.equal(page.label, '采集状态'); assert.equal(page.permissionKey, 'settings.data')
+test('collector health is a registered data-center page; read does not grant mode writes', () => {
+  const page = adminSubpages('data-center').find(p => p.key === 'collector')
+  assert.equal(page.label, '采集与来源'); assert.equal(page.permissionKey, 'settings.data')
   const viewer = { active:true,owner:false,permissions:{view:false},pagePermissions:normalizePagePermissions({'settings.data':{view:true}}) }
   assert.equal(allowsRequirement(apiPermission('/api/collector/status','GET'),viewer),true)
   assert.equal(allowsRequirement(apiPermission('/api/collector/mode','PUT'),viewer),false)
 })
 test('collector page replaces the old selector and duplicate engine card, without a global restart', () => {
   const panel = source('../src/views/AdminPanel.vue'), component = source('../src/views/admin/components/CollectorRuntimePanel.vue')
-  assert.match(panel, /<CollectorRuntimePanel v-if="settingsSubpage === 'data'"/)
+  assert.match(panel, /dataCenterSection === 'collector'[\s\S]*<CollectorRuntimePanel/)
   assert.doesNotMatch(panel, /<select v-model="settings.data_mode"/)
   assert.match(panel, /!\['migration', 'database', 'data'\]\.includes\(settingsSubpage\)/)
   assert.doesNotMatch(component,/engine\/restart|\.restart\(|saveSettings\(/)

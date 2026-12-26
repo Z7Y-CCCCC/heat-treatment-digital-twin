@@ -8,6 +8,7 @@ const SCRYPT_OPTIONS = { N: 32768, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
 const DEFAULT_IDLE_MINUTES = 30;
 const MAX_SESSION_MS = 8 * 60 * 60 * 1000;
 const DISPLAY_SESSION_MS = 30 * 24 * 60 * 60 * 1000;
+const HANDOFF_TICKET_TTL_MS = 5 * 60 * 1000;
 const USER_ROLES = new Set(['customer', 'viewer', 'editor']);
 const ASSIGNABLE_USER_ROLES = new Set(['customer', 'viewer']);
 const DELEGABLE_PERMISSIONS = ['view', 'launch', 'cast', 'backup'];
@@ -94,6 +95,7 @@ function createAdminAuth(options = {}) {
     // Ephemeral reconnect proofs: never persisted, exposed or logged. Only the
     // source session may observe the new child connection for its own ticket.
     const nativeConfirmations = new Map();
+    const usedHandoffNonces = new Map();
     let passwordOperationBusy = false;
     let sessionGeneration = 0;
     let config = { version: 1, idleTimeoutMinutes: DEFAULT_IDLE_MINUTES, password: null, users: [] };
@@ -224,6 +226,9 @@ function createAdminAuth(options = {}) {
         }
         for (const [key, ticket] of nativeTickets) {
             if (time >= ticket.expiresAt) nativeTickets.delete(key);
+        }
+        for (const [nonce, expiresAt] of usedHandoffNonces) {
+            if (time >= expiresAt) usedHandoffNonces.delete(nonce);
         }
         for (const [key, confirmation] of nativeConfirmations) {
             if (time >= confirmation.expiresAt || !sessions.has(confirmation.sourceSessionKey)
@@ -394,6 +399,14 @@ function createAdminAuth(options = {}) {
         finally { passwordOperationBusy = false; }
     }
 
+    function handoffSigningKey(userId) {
+        if (!config.password?.hash) return '';
+        if (userId === 'owner') return `handoff-v1:owner:${config.password.hash}`;
+        const user = config.users.find(item => item.id === userId && item.enabled !== false);
+        if (!user?.password?.hash) return '';
+        return `handoff-v1:user:${config.password.hash}:${user.password.hash}`;
+    }
+
     function issueNativeGrant(token, displayOnly = false) {
         if (nativeConfirmations.size >= 64 || nativeTickets.size >= 64) throw authError(429, 'NATIVE_TICKET_LIMIT', '大屏连接操作过于频繁，请稍后再试', 30);
         const ticket = crypto.randomBytes(32).toString('hex');
@@ -459,6 +472,103 @@ function createAdminAuth(options = {}) {
             const connection = exchanged ? connectionProbe(confirmation.childSessionKey, now()) || {} : {};
             return { success: true, exchanged, connected: exchanged && connection.connected === true,
                 sceneReady: exchanged && connection.connected === true && connection.sceneReady === true, observedAt: now() };
+        },
+        createHandoffTicket(token, csrfToken, slotId = 'main') {
+            const session = requireSession(token, csrfToken, { touch: true, permission: 'session' });
+            const identity = principal(session);
+            const signingKey = handoffSigningKey(session.userId);
+            if (!identity || !signingKey) {
+                throw authError(401, 'ADMIN_AUTH_REQUIRED', '当前会话无法创建交接凭证，请重新登录');
+            }
+            const normalizedSlotId = slotId === 'main' || /^[a-f0-9]{24}$/.test(String(slotId || '')) ? String(slotId) : 'main';
+            const issuedAt = now();
+            const expiresAt = Math.min(session.absoluteExpiresAt, issuedAt + HANDOFF_TICKET_TTL_MS);
+            if (expiresAt <= issuedAt) {
+                throw authError(401, 'ADMIN_AUTH_REQUIRED', '后台会话已到期，请重新输入密码');
+            }
+            const payload = {
+                version: 1,
+                nonce: crypto.randomBytes(16).toString('hex'),
+                username: identity.username,
+                role: identity.role,
+                slotId: normalizedSlotId,
+                issuedAt,
+                expiresAt,
+                absoluteExpiresAt: session.absoluteExpiresAt
+            };
+            const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+            const signature = crypto.createHmac('sha256', signingKey).update(encoded).digest('hex');
+            return { handoffToken: `${encoded}.${signature}`, expiresAt };
+        },
+        exchangeHandoffTicket(handoffToken, previousToken = '') {
+            prune();
+            const raw = String(handoffToken || '');
+            const dotIndex = raw.indexOf('.');
+            if (!raw || raw.length > 2048 || dotIndex <= 0 || dotIndex !== raw.lastIndexOf('.')) {
+                throw authError(401, 'ADMIN_HANDOFF_INVALID', '会话交接凭证无效，请重新输入密码');
+            }
+            const encoded = raw.slice(0, dotIndex);
+            const signature = raw.slice(dotIndex + 1);
+            if (!/^[A-Za-z0-9_-]+$/.test(encoded) || !/^[a-f0-9]{64}$/.test(signature)) {
+                throw authError(401, 'ADMIN_HANDOFF_INVALID', '会话交接凭证无效，请重新输入密码');
+            }
+            let payload;
+            try {
+                payload = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'));
+            } catch {
+                throw authError(401, 'ADMIN_HANDOFF_INVALID', '会话交接凭证无效，请重新输入密码');
+            }
+            const currentTime = now();
+            if (!payload || payload.version !== 1
+                || !/^[a-f0-9]{32}$/.test(String(payload.nonce || ''))
+                || typeof payload.username !== 'string' || !payload.username
+                || typeof payload.role !== 'string' || !payload.role
+                || ![payload.issuedAt, payload.expiresAt, payload.absoluteExpiresAt].every(Number.isFinite)
+                || payload.expiresAt <= payload.issuedAt
+                || payload.expiresAt - payload.issuedAt > HANDOFF_TICKET_TTL_MS
+                || currentTime < payload.issuedAt - 5000
+                || currentTime >= payload.expiresAt
+                || currentTime >= payload.absoluteExpiresAt
+                || payload.absoluteExpiresAt > currentTime + maxSessionMs + 5000) {
+                throw authError(401, 'ADMIN_HANDOFF_INVALID', '会话交接凭证已过期，请重新输入密码');
+            }
+            if (usedHandoffNonces.has(payload.nonce)) {
+                throw authError(401, 'ADMIN_HANDOFF_INVALID', '会话交接凭证已使用，请重新输入密码');
+            }
+            if (!config.password?.hash) {
+                throw authError(401, 'ADMIN_HANDOFF_INVALID', '目标服务尚未配置后台密码，请先完成设置');
+            }
+            let targetUserId = '';
+            if (normalizeUsername(payload.username) === 'admin' && payload.role === 'owner') {
+                targetUserId = 'owner';
+            } else {
+                const matchedUser = config.users.find(item =>
+                    normalizeUsername(item.username) === normalizeUsername(payload.username)
+                    && item.enabled !== false
+                    && publicRole(item.role) === payload.role
+                );
+                if (matchedUser) targetUserId = matchedUser.id;
+            }
+            const signingKey = targetUserId ? handoffSigningKey(targetUserId) : '';
+            if (!signingKey) {
+                throw authError(401, 'ADMIN_HANDOFF_INVALID', '当前账户在目标服务不可用，请重新输入密码');
+            }
+            const expectedSignature = crypto.createHmac('sha256', signingKey).update(encoded).digest('hex');
+            if (!equalSecret(signature, expectedSignature)) {
+                throw authError(401, 'ADMIN_HANDOFF_INVALID', '目标服务后台密码不一致，请重新输入密码');
+            }
+            while (usedHandoffNonces.size >= 256) usedHandoffNonces.delete(usedHandoffNonces.keys().next().value);
+            usedHandoffNonces.set(payload.nonce, payload.expiresAt);
+            const result = issueSession(previousToken, targetUserId);
+            const issuedSession = sessions.get(tokenKey(result.token));
+            if (issuedSession && payload.absoluteExpiresAt < issuedSession.absoluteExpiresAt) {
+                issuedSession.absoluteExpiresAt = payload.absoluteExpiresAt;
+                sessionsDirty = true;
+                saveSessions();
+            }
+            const normalizedSlotId = payload.slotId === 'main' || /^[a-f0-9]{24}$/.test(String(payload.slotId || ''))
+                ? String(payload.slotId) : 'main';
+            return { token: result.token, status: status(result.token), slotId: normalizedSlotId };
         },
         async setup(password, key, previousToken) {
             validatePassword(password);

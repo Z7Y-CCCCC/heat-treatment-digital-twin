@@ -5,7 +5,7 @@ import { canAdminPage } from '../../../runtime/adminSession.js'
 import { FACTORY_DIRECTORY_CHANGE_EVENT } from '../../../runtime/factoryScope.js'
 import EnableCapsule from '../../../components/EnableCapsule.vue'
 
-const pluginInstalled = ref(true)
+const pluginInstalled = ref(false)
 const factories = ref([]), busyId = ref(''), error = ref(''), message = ref('')
 const statuses = ref({}), statusError = ref('')
 let timer = null, controller = null, inFlight = false, disposed = false, statusGeneration = 0
@@ -76,7 +76,7 @@ onUnmounted(() => { disposed = true; controller?.abort(); clearInterval(timer); 
 </script>
 
 <template>
-  <section class="factory-collection-settings" aria-labelledby="factory-collection-title">
+  <section v-if="pluginInstalled" class="factory-collection-settings" aria-labelledby="factory-collection-title">
     <h3 id="factory-collection-title">工厂采集</h3>
     <div class="collection-table-wrap">
       <table><thead><tr><th>工厂</th><th>采集状态</th><th>正常设备</th><th>异常设备</th><th>最近采集</th><th>采集</th></tr></thead><tbody>

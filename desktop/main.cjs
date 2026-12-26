@@ -60,6 +60,11 @@ let desktopControlServer = null;
 let desktopControlOrigin = null;
 let desktopControlToken = null;
 let isQuitting = false;
+let collectorInstallInProgress = false;
+let collectorInstallManager = null;
+let screenCastPluginManager = null;
+let extensionPluginsController = null;
+let displayInternalPort = null;
 let quitReady = false;
 let hasShownTrayHint = false;
 let mainWindowClosePromptActive = false;
@@ -641,6 +646,162 @@ function startDesktopControlServer() {
         }
 
         if (serviceControl(request, response, pathname)) return;
+
+        const ensureCollectorInstallManager = () => {
+            if (!collectorInstallManager) {
+                const { createCollectorInstallManager } = require('./collectorInstallFlow.cjs');
+                const restoreDisplayMode = async () => {
+                    deployment = { mode: 'display' };
+                    if (!writablePaths || !writablePaths.dataDir || !mysqlRuntime) {
+                        writablePaths = await initializeWritableData();
+                    }
+                    const nextPort = displayInternalPort || await findAvailablePort(3101);
+                    displayInternalPort = nextPort;
+                    const resumed = await startBackend(nextPort, writablePaths);
+                    await waitForHealth(`http://127.0.0.1:${nextPort}/api/health`, 45000, resumed);
+                    if (displayGateway?.setBackendOrigin) displayGateway.setBackendOrigin(`http://127.0.0.1:${nextPort}`);
+                    void startDesktopSettingsSync().catch(() => {});
+                };
+                collectorInstallManager = createCollectorInstallManager({
+                    resolveContext: () => ({
+                        isPackaged: app.isPackaged,
+                        execPath: process.execPath,
+                        projectRoot: app.isPackaged ? '' : path.resolve(__dirname, '..'),
+                        userDataDir: app.getPath('userData'),
+                        logsDir: writablePaths?.logsDir || path.join(app.getPath('userData'), 'logs')
+                    }),
+                    pauseDisplayBackend: async () => {
+                        collectorInstallInProgress = true;
+                        if (desktopSettingsTimer) { clearInterval(desktopSettingsTimer); desktopSettingsTimer = null; }
+                        await stopBackend();
+                        if (mysqlRuntime) {
+                            await mysqlRuntime.stop();
+                            mysqlRuntime = null;
+                        }
+                    },
+                    resumeDisplayBackend: async () => {
+                        try {
+                            if (deployment.mode !== 'client') await restoreDisplayMode();
+                        } finally {
+                            collectorInstallInProgress = false;
+                        }
+                    },
+                    switchGatewayToCollector: async collectorOrigin => {
+                        if (displayGateway?.setBackendOrigin) displayGateway.setBackendOrigin(collectorOrigin);
+                        deployment = { mode: 'client', backendOrigin: collectorOrigin };
+                        await saveDeployment(deploymentFile(app.getPath('userData')), deployment);
+                        configureAutoStart(true);
+                        collectorInstallInProgress = false;
+                    },
+                    switchGatewayToDisplay: async () => {
+                        collectorInstallInProgress = true;
+                        try {
+                            deployment = { mode: 'display' };
+                            await saveDeployment(deploymentFile(app.getPath('userData')), deployment);
+                            await restoreDisplayMode();
+                        } finally {
+                            collectorInstallInProgress = false;
+                        }
+                    },
+                    logError: error => logDesktopError('collector-plugin-install', error)
+                });
+            }
+            return collectorInstallManager;
+        };
+
+        const ensureScreenCastPluginManager = () => {
+            if (!screenCastPluginManager) {
+                const { createScreenCastPluginManager } = require('./screenCastPluginFlow.cjs');
+                screenCastPluginManager = createScreenCastPluginManager({
+                    resolveContext: () => ({
+                        isPackaged: app.isPackaged,
+                        execPath: process.execPath,
+                        projectRoot: app.isPackaged ? '' : path.resolve(__dirname, '..'),
+                        resourcesPath: process.resourcesPath || '',
+                        userDataDir: app.getPath('userData')
+                    }),
+                    logError: error => logDesktopError('screen-cast-plugin', error)
+                });
+            }
+            return screenCastPluginManager;
+        };
+
+        const ensureExtensionPluginsController = () => {
+            if (!extensionPluginsController) {
+                const { createExtensionPluginsController } = require('./extensionPluginsControl.cjs');
+                extensionPluginsController = createExtensionPluginsController({
+                    resolveContext: () => ({
+                        isPackaged: app.isPackaged,
+                        execPath: process.execPath,
+                        projectRoot: app.isPackaged ? '' : path.resolve(__dirname, '..'),
+                        resourcesPath: process.resourcesPath || '',
+                        userDataDir: app.getPath('userData')
+                    }),
+                    getDeploymentMode: () => deployment?.mode || 'display',
+                    ensureCollectorManager: ensureCollectorInstallManager,
+                    ensureScreenCastManager: ensureScreenCastPluginManager,
+                    openPluginsFolder: dir => shell.openPath(dir),
+                    isQuitting: () => isQuitting,
+                    logError: error => logDesktopError('extension-plugins', error)
+                });
+            }
+            return extensionPluginsController;
+        };
+
+        if (pathname.startsWith('/extension-plugins/') && ensureExtensionPluginsController().handleRequest(request, response, pathname)) {
+            return;
+        }
+
+        if (request.method === 'GET' && /^\/collector-plugin\/install\/[a-f0-9]{32}$/.test(pathname)) {
+            const replyJson = (status, body) => {
+                response.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+                response.end(JSON.stringify(body));
+            };
+            const operationId = pathname.split('/').pop();
+            const status = collectorInstallManager?.getStatus(operationId);
+            if (!status) replyJson(404, { success: false, code: 'COLLECTOR_INSTALL_NOT_FOUND' });
+            else replyJson(200, { success: true, ...status });
+            return;
+        }
+
+        if (request.method === 'POST' && /^\/collector-plugin\/install\/[a-f0-9]{32}\/(pause|resume|cancel)$/.test(pathname)) {
+            const replyJson = (status, body) => {
+                response.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+                response.end(JSON.stringify(body));
+            };
+            const parts = pathname.split('/');
+            const controlAction = parts.pop();
+            const operationId = parts.pop();
+            const mgr = collectorInstallManager;
+            const next = mgr && controlAction === 'pause' ? mgr.pause(operationId)
+                : mgr && controlAction === 'resume' ? mgr.resume(operationId)
+                : mgr && controlAction === 'cancel' ? mgr.cancel(operationId) : null;
+            if (!next) replyJson(409, { success: false, code: 'COLLECTOR_INSTALL_NOT_FOUND' });
+            else replyJson(200, { success: true, ...next });
+            return;
+        }
+
+        if (request.method === 'POST' && (pathname === '/collector-plugin/install' || pathname === '/collector-plugin/uninstall')) {
+            const replyJson = (status, body) => {
+                response.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+                response.end(JSON.stringify(body));
+            };
+            if (isQuitting) {
+                replyJson(409, { success: false, code: 'BUSY' });
+                return;
+            }
+            try {
+                const mgr = ensureCollectorInstallManager();
+                const result = pathname === '/collector-plugin/uninstall' ? mgr.startUninstall() : mgr.start();
+                replyJson(202, { success: true, accepted: Boolean(result?.accepted), operationId: result?.operationId });
+            } catch (error) {
+                logDesktopError('collector-plugin-install', error);
+                const code = ['COLLECTOR_PACKAGE_NOT_FOUND', 'COLLECTOR_INSTALL_INVALID_SOURCE', 'COLLECTOR_INSTALL_FAILED', 'COLLECTOR_UNINSTALL_FAILED', 'COLLECTOR_NOT_INSTALLED', 'BUSY'].includes(error?.code)
+                    ? error.code : 'COLLECTOR_INSTALL_FAILED';
+                replyJson(code === 'BUSY' ? 409 : code === 'COLLECTOR_PACKAGE_NOT_FOUND' ? 404 : 400, { success: false, code });
+            }
+            return;
+        }
 
         if (request.method === 'POST' && pathname === '/startup-ready') {
             response.writeHead(202, { 'content-type': 'application/json; charset=utf-8' });
@@ -1393,7 +1554,8 @@ async function startBackend(port, writable) {
             ADMIN_API_TOKEN: backendAdminToken,
             DESKTOP_CONTROL_URL: desktopControlOrigin || '',
             DESKTOP_CONTROL_TOKEN: desktopControlToken || '',
-            FFMPEG_PATH: resourcePath('ffmpeg', 'ffmpeg.exe'),
+            SCREEN_CAST_PLUGIN_MODE: '1',
+            SCREEN_CAST_PLUGIN_DIR: path.join(app.getPath('userData'), 'plugins', 'screen-cast'),
             CAST_WINDOW_TITLE: process.env.CAST_WINDOW_TITLE || 'Heat Treatment Digital Twin',
             NODE_PATH: writable.dependenciesDir || resourcePath('backend-dependencies'),
             ...(writable.managedMysql ? {
@@ -1414,7 +1576,7 @@ async function startBackend(port, writable) {
         // 后端在投屏期间崩溃时，Node 守护进程来不及执行 stop()；由桌面
         // 宿主兜底把 AdminHost 从“纯展示态”恢复，避免壳长期保持隐藏。
         if (wasCurrent) sendNativeHostCommandWithRetry('restore_cast').catch(() => {});
-        if (!isQuitting && wasCurrent) {
+        if (!isQuitting && !collectorInstallInProgress && wasCurrent) {
             const error = new Error(`本地数据服务异常退出（代码 ${code ?? 'null'}，信号 ${signal || 'none'}）`);
             logDesktopError('backend-exit', error);
             // During an active recovery attempt the awaiting health probe owns the
@@ -1711,6 +1873,26 @@ async function launchApplication() {
         if (!app.isPackaged) throw error;
         await showDeploymentWindow(); return;
     }
+    // 采集服务是可选扩展插件：若本机记录仍指向本机回环采集服务，但 Windows 明确确认
+    // 该服务未安装（1060），则直接切回独立展示模式启动，绝不阻塞等待 5 分钟。
+    const preStartupCollectorPolicy = resolveCollectorStartupPolicy(deployment);
+    if (preStartupCollectorPolicy.installedLocalCollector) {
+        let presence = null;
+        try { presence = require('./collectorPluginPresence.cjs'); } catch { /* isolated VM sandbox without host sc.exe */ }
+        if (presence) {
+            const serviceState = presence.queryWindowsCollectorServiceState();
+            const reconciled = presence.reconcileUninstalledCollectorDeployment(deployment, {
+                startupPolicy: preStartupCollectorPolicy,
+                serviceState
+            });
+            if (reconciled.switchedToDisplay) {
+                deployment = reconciled.deployment;
+                if (!process.argv.some(arg => arg.startsWith('--deployment-config='))) {
+                    await saveDeployment(deploymentFile(app.getPath('userData')), deployment).catch(() => {});
+                }
+            }
+        }
+    }
     // Temporary runtime request, not a permanent modification of power plans.
     if (!backendOnlySmokeMode && powerSaveBlocker)
         displayPowerRequest = powerSaveBlocker.start('prevent-display-sleep');
@@ -1740,9 +1922,12 @@ async function launchApplication() {
     startLogMaintenance(writable.logsDir);
     updateStartupProgress('network', 25, deployment.mode === 'client' ? '正在连接采集服务' : '正在准备服务端口',
         deployment.mode === 'client' ? deployment.backendOrigin : '检测端口占用和通信环境');
-    const port = deployment.mode === 'client' ? null : await findAvailablePort();
-    if (deployment.mode === 'client') {
-        displayGateway = await require('./displayGateway.cjs').startDisplayGateway({ backendOrigin: deployment.backendOrigin,
+    const useDisplayGateway = deployment.mode === 'client' || deployment.mode === 'display';
+    const port = deployment.mode === 'client' ? null : await findAvailablePort(deployment.mode === 'display' ? 3101 : 3001);
+    displayInternalPort = port;
+    if (useDisplayGateway) {
+        const gatewayBackendOrigin = deployment.mode === 'client' ? deployment.backendOrigin : `http://127.0.0.1:${port}`;
+        displayGateway = await require('./displayGateway.cjs').startDisplayGateway({ backendOrigin: gatewayBackendOrigin,
             portFile: path.join(app.getPath('userData'),'ui-gateway.json'),
             workspaceAssetRoot: !app.isPackaged && process.argv.includes('--workspace-ui')
                 ? path.resolve(__dirname, '..', 'backend', 'assets') : undefined,
@@ -1755,7 +1940,7 @@ async function launchApplication() {
             await displayGateway.completeOriginMigration();
         }
     }
-    const origin = deployment.mode === 'client' ? displayGateway.origin : `http://127.0.0.1:${port}`;
+    const origin = useDisplayGateway ? displayGateway.origin : `http://127.0.0.1:${port}`;
     applicationOrigin = origin;
     // The backend needs this loopback channel in its environment so a DLNA
     // cast can switch the embedded host back to the Unity dashboard before

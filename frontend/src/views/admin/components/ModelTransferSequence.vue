@@ -4,6 +4,7 @@ import { resolveBackendAssetUrl } from '../../../three/ModelFactory.js'
 import { TransferFeedScene } from '../../../three/TransferFeedScene.js'
 import { FEED_STEPS, TRANSFER_MODEL_PROFILES, feedStepStart, sampleFeedSequence } from '../../../three/feedSequence.js'
 import { CLEANER_PROCESS_STEPS, cleanerDurations, cleanerStepStart, sampleCleanerProcess } from '../../../three/cleanerProcess.js'
+import { vSlidingPill } from '../../../directives/slidingPill.js'
 
 const props = defineProps({ models: { type: Array, default: () => [] }, initialStage: { type: String, default: '' }, inlinePreview: { type: Boolean, default: false } })
 const emit = defineEmits(['close-preview'])
@@ -169,7 +170,7 @@ onUnmounted(() => { mounted = false; generation++; runtime?.dispose(); runtime =
                     <option v-for="choice in choices" :key="choice.id" :value="choice.id">{{ choice.label }} · {{ choice.model.name || choice.id }}</option>
                 </select>
             </label>
-            <div v-if="isCleaner" class="process-modes" role="group" aria-label="演示流程">
+            <div v-if="isCleaner" v-sliding-pill class="process-modes" role="group" aria-label="演示流程">
                 <button type="button" :class="{ active: cleaning }" :aria-pressed="cleaning" @click="processMode = 'cleaning'; reset()">进料＋清洗联动</button>
                 <button type="button" :class="{ active: !cleaning }" :aria-pressed="!cleaning" @click="processMode = 'feed'; reset()">仅进料</button>
             </div>

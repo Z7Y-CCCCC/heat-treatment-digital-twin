@@ -9,7 +9,7 @@ const assets = require('../backend/services/modelAssetBundle');
 const sha = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 
 function visibleGlb(marker = 'complete') {
-    const { BoxGeometry } = require('../backend/node_modules/three');
+    const { BoxGeometry } = require('../frontend/node_modules/three');
     const geometry = new BoxGeometry(.65, 1.5, .4).toNonIndexed();
     const positions = Buffer.from(geometry.attributes.position.array.buffer), normals = Buffer.from(geometry.attributes.normal.array.buffer);
     const binary = Buffer.concat([positions, normals]);

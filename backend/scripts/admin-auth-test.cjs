@@ -220,6 +220,57 @@ async function serviceChecks() {
     fs.writeFileSync(path.join(damagedDir, 'admin-security.json'), '{}');
     assert.throws(() => createAdminAuth({ dataDir: damagedDir }), { code: 'ADMIN_CONFIG_UNAVAILABLE' });
     checks.push('setup races and damaged credentials fail closed');
+
+    // Cross-backend same-credential session handoff (display <-> collector switch)
+    let handoffTime = 2000000;
+    const sourceDir = path.join(runDirectory, 'handoff-source');
+    const targetSameDir = path.join(runDirectory, 'handoff-target-same');
+    const targetDiffDir = path.join(runDirectory, 'handoff-target-diff');
+    fs.mkdirSync(sourceDir, { recursive: true });
+    fs.mkdirSync(targetSameDir, { recursive: true });
+    fs.mkdirSync(targetDiffDir, { recursive: true });
+    const sourceAuth = createAdminAuth({ dataDir: sourceDir, now: () => handoffTime });
+    const sourceOwner = await sourceAuth.setup(password, 'handoff-src');
+    const createdCustomer = await sourceAuth.createUser(sourceOwner.token, sourceOwner.status.csrfToken, {
+        username: 'handoff_op', displayName: '交接操作员', role: 'customer', password: replacementPassword
+    });
+    fs.copyFileSync(path.join(sourceDir, 'admin-security.json'), path.join(targetSameDir, 'admin-security.json'));
+    const targetSameAuth = createAdminAuth({ dataDir: targetSameDir, now: () => handoffTime });
+    const targetDiffAuth = createAdminAuth({ dataDir: targetDiffDir, now: () => handoffTime });
+    await targetDiffAuth.setup(replacementPassword, 'handoff-diff');
+
+    // Display-only session must never mint a handoff ticket
+    const displaySession = sourceAuth.bootstrapDisplay();
+    assert.throws(() => sourceAuth.createHandoffTicket(displaySession.token, displaySession.status.csrfToken), { code: 'ADMIN_AUTH_REQUIRED' });
+
+    // Owner handoff succeeds on matching credentials, stays single-use, and never extends absolute expiry
+    handoffTime += 10 * 60 * 1000;
+    const ownerHandoff = sourceAuth.createHandoffTicket(sourceOwner.token, sourceOwner.status.csrfToken, 'main');
+    assert.ok(ownerHandoff.handoffToken.includes('.'));
+    const exchangedOwner = targetSameAuth.exchangeHandoffTicket(ownerHandoff.handoffToken);
+    assert.equal(exchangedOwner.status.authenticated, true);
+    assert.equal(exchangedOwner.status.user.role, 'owner');
+    assert.equal(exchangedOwner.slotId, 'main');
+    assert.equal(exchangedOwner.status.absoluteExpiresAt, sourceOwner.status.absoluteExpiresAt, 'handoff must not extend absolute expiry');
+    assert.throws(() => targetSameAuth.exchangeHandoffTicket(ownerHandoff.handoffToken), { code: 'ADMIN_HANDOFF_INVALID' }, 'single-use replay rejected');
+    assert.throws(() => targetDiffAuth.exchangeHandoffTicket(ownerHandoff.handoffToken), { code: 'ADMIN_HANDOFF_INVALID' }, 'mismatched credentials fail closed');
+
+    // Secondary user handoff succeeds only when matching user is enabled with matching password hash
+    const sourceCustomer = await sourceAuth.login(replacementPassword, 'handoff-customer', '', 'handoff_op');
+    const slotId = 'a'.repeat(24);
+    const customerHandoff = sourceAuth.createHandoffTicket(sourceCustomer.token, sourceCustomer.status.csrfToken, slotId);
+    const exchangedCustomer = targetSameAuth.exchangeHandoffTicket(customerHandoff.handoffToken);
+    assert.equal(exchangedCustomer.status.authenticated, true);
+    assert.equal(exchangedCustomer.status.user.id, createdCustomer.id);
+    assert.equal(exchangedCustomer.slotId, slotId);
+
+    // Tampered and expired handoff tokens fail closed
+    const expiringHandoff = sourceAuth.createHandoffTicket(sourceOwner.token, sourceOwner.status.csrfToken);
+    const tampered = expiringHandoff.handoffToken.slice(0, -1) + (expiringHandoff.handoffToken.endsWith('a') ? 'b' : 'a');
+    assert.throws(() => targetSameAuth.exchangeHandoffTicket(tampered), { code: 'ADMIN_HANDOFF_INVALID' });
+    handoffTime += 6 * 60 * 1000;
+    assert.throws(() => targetSameAuth.exchangeHandoffTicket(expiringHandoff.handoffToken), { code: 'ADMIN_HANDOFF_INVALID' });
+    checks.push('same-credential cross-backend session handoff enforces HMAC binding, single-use, TTL and expiry cap');
 }
 
 async function httpChecks() {
@@ -298,6 +349,15 @@ async function httpChecks() {
         assert.equal(nativeExchange.data.authenticated, true);
         assert.ok(nativeExchange.response.headers.get('set-cookie').includes('Path=/api'));
         assert.equal((await request('/admin-auth/session', { cookie: nativeExchange.cookie })).data.authenticated, true);
+        const handoffTicket = await request('/admin-auth/handoff-ticket', { method: 'POST', body: {}, ...credentials });
+        assert.equal(handoffTicket.response.status, 200);
+        assert.equal(typeof handoffTicket.data.handoffToken, 'string');
+        const handoffExchange = await request('/admin-auth/handoff-exchange', { method: 'POST', body: { handoffToken: handoffTicket.data.handoffToken } });
+        assert.equal(handoffExchange.response.status, 200);
+        assert.equal(handoffExchange.data.authenticated, true);
+        assert.ok(handoffExchange.response.headers.get('set-cookie').includes('Path=/api'));
+        assert.equal((await request('/admin-auth/session', { cookie: handoffExchange.cookie })).data.authenticated, true);
+        assert.equal((await request('/admin-auth/handoff-exchange', { method: 'POST', body: { handoffToken: handoffTicket.data.handoffToken } })).response.status, 401);
         assert.equal((await request('/admin-auth/native-exchange', { method: 'POST', body: { ticket: nativeTicket.data.ticket } })).response.status, 401);
         const createdViewer = await request('/admin-auth/users', { method: 'POST', body: {
             username: 'shift_viewer', displayName: '值班查看员', role: 'viewer', password: replacementPassword

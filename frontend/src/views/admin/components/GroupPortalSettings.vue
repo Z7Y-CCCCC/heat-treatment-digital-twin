@@ -6,6 +6,7 @@ import { GROUP_MAP_LEVELS, groupPortalAppearanceForLevel, normalizeGroupLogoUrl,
 import { canAdminPage } from '../../../runtime/adminSession.js'
 import { getFactoryScope } from '../../../runtime/factoryScope.js'
 import { cacheFactoryDraft, clearFactoryDraft, readFactoryDraft } from '../../../runtime/factoryDraftCache.js'
+import { vSlidingPill } from '../../../directives/slidingPill.js'
 
 const props = defineProps({ activeLevel: { type: String, default: 'world' }, designerMode: { type: Boolean, default: false }, permissionPage: { type: String, default: 'platform.map' } })
 const emit = defineEmits(['saved'])
@@ -119,7 +120,7 @@ onUnmounted(() => {
 <template>
     <section class="group-appearance-admin" :class="{'designer-mode':designerMode}" aria-labelledby="group-appearance-title">
         <header><h3 id="group-appearance-title">地图底图与主题</h3></header>
-        <nav class="appearance-section-tabs" role="tablist" aria-label="地图配置分类">
+        <nav v-sliding-pill class="appearance-section-tabs" role="tablist" aria-label="地图配置分类">
             <button v-for="(tab,index) in sectionTabs" :id="`${sectionPrefix}-tab-${tab.key}`" :key="tab.key" type="button" role="tab"
                 :aria-selected="activeSection===tab.key" :aria-controls="`${sectionPrefix}-panel-${tab.key}`" :tabindex="activeSection===tab.key?0:-1"
                 @click="selectSection(tab.key)" @keydown="sectionKey($event,index)">{{ tab.label }}</button>

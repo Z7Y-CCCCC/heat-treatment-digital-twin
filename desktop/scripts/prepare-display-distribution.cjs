@@ -12,7 +12,7 @@ function prepareDisplayDistribution(resources) {
     const Database = require('../../backend/node_modules/better-sqlite3');
     const db = new Database(template);
     try {
-        for (const table of ['factories', 'factory_settings', 'workshops', 'lines', 'devices', 'data_points', 'models', 'bindings', 'device_templates', 'datapoint_templates', 'projects', 'scenes', 'widgets', 'releases', 'event_logs', 'metric_snapshots']) {
+        for (const table of ['factories', 'factory_settings', 'workshops', 'lines', 'devices', 'data_points', 'models', 'bindings', 'device_templates', 'datapoint_templates', 'projects', 'scenes', 'widgets', 'releases', 'event_logs', 'metric_snapshots', 'point_samples']) {
             if (db.prepare(`SELECT COUNT(*) AS n FROM \`${table}\``).get().n !== 0) throw new Error(`空安装包含有业务数据：${table}`);
         }
         db.prepare("INSERT OR REPLACE INTO settings (`key`,value) VALUES ('install_content_policy','empty-v1')").run();
