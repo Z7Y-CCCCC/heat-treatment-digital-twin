@@ -43,11 +43,11 @@ test('cancelled or failed changes never become the next startup preference',asyn
   await state.changeSource('simulation');assert.equal(save.mock.callCount(),0);assert.equal(state.source,'external')
   accepted=true;await state.changeSource('simulation');assert.equal(state.source,'external');assert.equal(state.actionError,'保存失败');assert.equal(state.busy,false)
 })
-test('clicking integrated_plc without plugin switches capsule directly without modal popup, supports inline install/pause/cancel/uninstall and auto-activates integrated_plc',async t=>{
+test('hides integrated_plc button until collector plugin is installed, and supports inline install/pause/cancel/uninstall with session handoff',async t=>{
   const template=descriptor.template.content
   const plcBtn=template.match(/<button[^>]*@click="changeSource\('integrated_plc'\)"[^>]*>/)?.[0]||''
   assert.ok(plcBtn,'integrated_plc button exists')
-  assert.doesNotMatch(plcBtn,/pluginInstalled===false/)
+  assert.match(plcBtn,/v-if="data\?\.pluginInstalled !== false"/,'integrated_plc button stays hidden before collector plugin is installed')
   assert.doesNotMatch(template,/无需关闭大屏|接入当前大屏|启动采集服务/)
   assert.match(template,/role="progressbar"/)
   assert.match(template,/卸载采集插件/)

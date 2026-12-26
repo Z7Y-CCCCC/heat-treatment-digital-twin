@@ -27,11 +27,11 @@ const PLUGIN_CATALOG_META = Object.freeze([
     name: '现场 PLC 采集插件',
     category: '数据采集 · 后台服务',
     summary: '独立后台服务，直连车间西门子、三菱、欧姆龙、Modbus 与 OPC-UA 设备并持续落库，关闭大屏后仍不间断采集。',
-    unlocks: ['系统设置 → 采集状态（现场采集与工厂开关）', '数据中心 → 实时采集状态条'],
-    installedNotice: '已安装：已在「系统设置 → 采集状态」解锁现场采集与工厂采集开关，并在「数据中心」显示实时采集状态条。',
-    uninstalledNotice: '已卸载：已自动隐藏工厂采集开关与采集状态条，现场数据均已保留。',
+    unlocks: ['数据与采集 → 采集与来源（现场采集）', '数据与采集 → 采集与来源（工厂采集开关）'],
+    installedNotice: '已安装：已在「数据与采集 → 采集与来源」解锁现场采集模式与工厂采集开关。',
+    uninstalledNotice: '已卸载：已自动隐藏现场采集模式与工厂采集开关，现场数据均已保留。',
     fallbackSizeText: '约 350 MB',
-    actionLabel: '前往采集配置',
+    actionLabel: '前往采集与来源',
     permissionPage: 'settings.data'
   },
   {
@@ -39,11 +39,11 @@ const PLUGIN_CATALOG_META = Object.freeze([
     name: '局域网电视投屏插件',
     category: '大屏展示 · 即装即用',
     summary: '内置视频编码器，可将实时 3D 大屏画面无线推送到同一局域网内支持 DLNA / 多屏互动的电视，无需重启大屏。',
-    unlocks: ['系统设置 → 运行与投屏', '大屏右上角账户菜单 → 投屏', '现场操作中心 → 启动与投屏'],
-    installedNotice: '已安装：已在「系统设置 → 运行与投屏」、大屏右上角账户菜单及「现场操作中心」显示投屏功能。',
+    unlocks: ['系统与扩展 → 运行与画质（局域网电视投屏）', '大屏右上角账户菜单 → 投屏', '现场操作中心 → 启动与投屏'],
+    installedNotice: '已安装：已在「系统与扩展 → 运行与画质」、大屏右上角账户菜单及「现场操作中心」显示投屏功能。',
     uninstalledNotice: '已卸载：已自动隐藏后台与大屏中的全部投屏入口与面板。',
     fallbackSizeText: '约 158 MB',
-    actionLabel: '前往投屏设置',
+    actionLabel: '前往运行与画质',
     permissionPage: 'settings.runtime'
   }
 ])
@@ -470,19 +470,28 @@ onUnmounted(() => {
         <div v-if="plugin.op" class="ep-progress-box" :class="`state-${plugin.op.state}`" role="status" aria-live="polite">
           <div class="ep-progress-head">
             <span class="ep-progress-stage">{{ plugin.op.stage }}</span>
-            <strong class="ep-progress-pct">
-              {{ plugin.op.state === 'failed' ? '未完成' : plugin.op.state === 'completed' ? '完成' : plugin.op.state === 'paused' ? `已暂停 ${plugin.op.progress}%` : `${plugin.op.progress}%` }}
-            </strong>
+            <div class="ep-progress-right">
+              <strong class="ep-progress-pct">
+                {{ plugin.op.state === 'failed' ? '未完成' : plugin.op.state === 'completed' ? '完成' : plugin.op.state === 'paused' ? `已暂停 ${plugin.op.progress}%` : `${plugin.op.progress}%` }}
+              </strong>
+              <button
+                v-if="['completed', 'failed'].includes(plugin.op.state)"
+                type="button"
+                class="ep-progress-close"
+                aria-label="关闭提示"
+                title="关闭"
+                @click="dismissOperation(plugin.id)"
+              >×</button>
+            </div>
           </div>
           <div class="ep-progress-track" role="progressbar" :aria-valuenow="plugin.op.progress" aria-valuemin="0" aria-valuemax="100">
             <div class="ep-progress-fill" :class="{ paused: plugin.op.state === 'paused', failed: plugin.op.state === 'failed', done: plugin.op.state === 'completed' }" :style="{ width: `${plugin.op.state === 'failed' ? 100 : Math.max(4, plugin.op.progress)}%` }"></div>
           </div>
           <p v-if="plugin.op.detail" class="ep-progress-detail">{{ plugin.op.detail }}</p>
-          <div class="ep-progress-controls">
+          <div v-if="['running', 'paused'].includes(plugin.op.state) && (plugin.op.canPause || plugin.op.state === 'paused' || plugin.op.canCancel)" class="ep-progress-controls">
             <button v-if="plugin.op.state === 'running' && plugin.op.canPause" type="button" class="ep-mini-btn" @click="controlPluginOperation(plugin, 'pause')">暂停</button>
             <button v-if="plugin.op.state === 'paused'" type="button" class="ep-mini-btn is-primary" @click="controlPluginOperation(plugin, 'resume')">继续</button>
             <button v-if="['running', 'paused'].includes(plugin.op.state) && plugin.op.canCancel" type="button" class="ep-mini-btn is-danger" @click="controlPluginOperation(plugin, 'cancel')">取消</button>
-            <button v-if="['completed', 'failed'].includes(plugin.op.state)" type="button" class="ep-mini-btn" @click="dismissOperation(plugin.id)">收起</button>
           </div>
         </div>
 
@@ -844,20 +853,54 @@ onUnmounted(() => {
 
 .ep-progress-head {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
-  gap: 10px;
+  gap: 12px;
   font-size: calc(12px * var(--admin-font-scale, 1));
 }
 
 .ep-progress-stage {
+  flex: 1;
+  min-width: 0;
   color: #2c3e55;
   font-weight: 500;
+  line-height: 1.5;
+}
+
+.ep-progress-right {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .ep-progress-pct {
+  flex: none;
+  white-space: nowrap;
   color: #2563eb;
   font-variant-numeric: tabular-nums;
+}
+
+.ep-progress-close {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #6b7d94;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.ep-progress-close:hover {
+  background: rgba(15, 23, 42, 0.08);
+  color: #1e293b;
 }
 
 .ep-progress-box.state-failed .ep-progress-pct { color: #b42318; }

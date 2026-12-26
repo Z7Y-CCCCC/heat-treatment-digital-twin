@@ -113,7 +113,7 @@ const acceptanceReport = ref(null)
 const acceptanceLoading = ref(false)
 const zoom = ref(0.68)
 const previewMode = ref(false)
-const editingTier = ref(readDesignerEditTier(typeof localStorage !== 'undefined' ? localStorage : null, 'standard'))
+const editingTier = ref(readDesignerEditTier(typeof localStorage !== 'undefined' ? localStorage : null, 'advanced'))
 function setEditingTier(next) {
   editingTier.value = saveDesignerEditTier(next)
 }
@@ -1854,7 +1854,7 @@ function movableSelection(widget) {
 function beginMove(event, widget) {
   canvasPointerSelection = null
   if (previewMode.value || event.button !== 0) return
-  if (typeof editingTier !== 'undefined' && editingTier.value === 'standard' && event?.isTrusted === true) {
+  if (typeof editingTier !== 'undefined' && editingTier.value === 'standard') {
     selectWidget(widget, event)
     return
   }
@@ -1880,7 +1880,7 @@ function beginMove(event, widget) {
 
 function beginResize(event, widget, direction) {
   if (previewMode.value || event.button !== 0 || widget.locked) return
-  if (typeof editingTier !== 'undefined' && editingTier.value === 'standard' && event?.isTrusted === true) {
+  if (typeof editingTier !== 'undefined' && editingTier.value === 'standard') {
     selectWidget(widget)
     return
   }
@@ -3312,8 +3312,8 @@ onBeforeUnmount(() => {
         <button type="button" :disabled="loading || previewMode" :class="{active:designerMode==='tooltips'}" :aria-pressed="designerMode==='tooltips'" title="切换到悬停提示编辑" @click="setDesignerMode('tooltips')"><svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M5 3.5h10A2 2 0 0 1 17 5.5v7a2 2 0 0 1-2 2H9l-4 3v-3a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2Z"/><path d="M6.5 7.5h7m-7 3h4"/></svg><span>悬停提示</span></button>
       </nav>
       <nav v-if="designerMode==='layout'" v-sliding-pill class="designer-tier-switch" aria-label="编辑层级">
-        <button type="button" :class="{ active: editingTier === 'standard' }" :aria-pressed="editingTier === 'standard'" title="保护出厂组件布局，专注修改卡片内容、显隐与数据绑定" @click="setEditingTier('standard')">标准配置</button>
-        <button type="button" :class="{ active: editingTier === 'advanced' }" :aria-pressed="editingTier === 'advanced'" title="解锁自由拖拽、缩放、组件库与模板导入导出" @click="setEditingTier('advanced')">自由设计</button>
+        <button type="button" :class="{ active: editingTier === 'advanced' }" :aria-pressed="editingTier === 'advanced'" title="自由拖拽、缩放、组件库与模板导入导出" @click="setEditingTier('advanced')">自由设计</button>
+        <button type="button" :class="{ active: editingTier === 'standard' }" :aria-pressed="editingTier === 'standard'" title="保护当前组件布局，专注修改卡片内容、显隐与数据绑定" @click="setEditingTier('standard')">保护布局</button>
       </nav>
       <span v-if="designerMode==='layout' && editingTier==='standard'" class="designer-standard-pill" role="status">已保护布局 · 点卡片改绑定</span>
       <div class="designer-toolbar-group">

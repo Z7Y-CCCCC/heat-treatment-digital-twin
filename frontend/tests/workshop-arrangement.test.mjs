@@ -13,12 +13,12 @@ const rows = () => [row('cart', { railId: 'r' }, 0), row('large', { laneId: 'a' 
 
 test('one named workshop workbench replaces both old menus even with an older server catalog', () => {
   assert.ok(!adminMainTabs().some(p => p.key === 'composer'))
-  assert.deepEqual(adminNavPages('factory').map(p => [p.key, p.label]), [['workshops','车间管理'],['devices','设备管理'],['composer','车间编排'],['mobile-devices','设备运动配置']])
+  assert.deepEqual(adminNavPages('factory').map(p => [p.key, p.label]), [['factories','工厂与区域'],['workshops','车间管理'],['devices','设备管理'],['composer','车间编排'],['mobile-devices','设备运动配置']])
   assert.ok(!adminNavPages('factory').some(p => p.key === 'lines'))
   const old = ADMIN_PAGES.map(p => p.key === 'lines' ? { ...p, navGroup: 'factory', label: '产线管理' } : p.key === 'composer' ? { ...p, navGroup: 'main', menuOrder: 20, label: '现场编排器', navLabel: '现场编排器' } : p)
   const snapshot = structuredClone(old)
   assert.ok(!adminMainTabs(old).some(p => p.key === 'composer'))
-  assert.deepEqual(adminNavPages('factory', old).map(p => p.key), ['workshops','devices','composer','mobile-devices'])
+  assert.deepEqual(adminNavPages('factory', old).map(p => p.key), ['factories','workshops','devices','composer','mobile-devices'])
   assert.equal(adminNavPages('factory', old).find(p => p.key === 'composer').label, '车间编排')
   assert.ok(!adminNavPages('factory', old).some(p => p.key === 'lines'))
   assert.deepEqual(old, snapshot, 'client-side navigation normalization cannot mutate service grants or catalog records')

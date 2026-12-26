@@ -75,16 +75,14 @@ import NativeEnvironmentSettings from './admin/components/NativeEnvironmentSetti
 import FactoryLocationSettings from './admin/components/FactoryLocationSettings.vue'
 import UnifiedDashboardDesigner from './admin/components/UnifiedDashboardDesigner.vue'
 import AdminWindowChrome from './admin/components/AdminWindowChrome.vue'
-import AdminSecuritySettings from './admin/components/AdminSecuritySettings.vue'
 import ExtensionPluginsPanel from './admin/components/ExtensionPluginsPanel.vue'
+import UsersAndSecuritySettings from './admin/components/UsersAndSecuritySettings.vue'
 import UnsavedChangesBar from './admin/components/UnsavedChangesBar.vue'
-import DataCenterCollectorStrip from './admin/components/DataCenterCollectorStrip.vue'
 import ProjectMigrationSettings from './admin/components/ProjectMigrationSettings.vue'
 import ModelAssetTransfer from './admin/components/ModelAssetTransfer.vue'
 import PointDeviceSelect from './admin/components/PointDeviceSelect.vue'
 import DeviceModelHoverPreview from './admin/components/DeviceModelHoverPreview.vue'
 import DeviceManagementBrowser from './admin/components/DeviceManagementBrowser.vue'
-import PlatformUsersSettings from './admin/components/PlatformUsersSettings.vue'
 import MobileDeviceMotion from './admin/components/MobileDeviceMotion.vue'
 import ModelTransferSequence from './admin/components/ModelTransferSequence.vue'
 import LineEquipmentSequence from './admin/components/LineEquipmentSequence.vue'
@@ -153,12 +151,24 @@ if (['points', 'point-monitor'].includes(storedAdminUiState.activeTab)) {
     storedAdminUiState.dataCenterSection = storedAdminUiState.activeTab === 'point-monitor' ? 'monitor' : storedAdminUiState.pointsSubpage || 'mapping'
     storedAdminUiState.activeTab = 'data-center'
 }
-const DATA_CENTER_SUBPAGES = computed(() => adminSubpages('data-center', adminPageCatalog.value).sort((a, b) => ['tables','sources','mapping','monitor'].indexOf(a.key) - ['tables','sources','mapping','monitor'].indexOf(b.key)))
+if (storedAdminUiState.activeTab === 'users') {
+    storedAdminUiState.activeTab = 'settings'
+    storedAdminUiState.settingsSubpage = 'security'
+}
+if (storedAdminUiState.activeTab === 'settings' && storedAdminUiState.settingsSubpage === 'data') {
+    storedAdminUiState.activeTab = 'data-center'
+    storedAdminUiState.dataCenterSection = 'collector'
+    storedAdminUiState.settingsSubpage = 'plugins'
+}
+if (storedAdminUiState.activeTab === 'settings' && storedAdminUiState.settingsSubpage === 'performance') {
+    storedAdminUiState.settingsSubpage = 'runtime'
+}
+const DATA_CENTER_SUBPAGES = computed(() => adminSubpages('data-center', adminPageCatalog.value).sort((a, b) => ['collector','sources','tables','mapping','monitor'].indexOf(a.key) - ['collector','sources','tables','mapping','monitor'].indexOf(b.key)))
 const visibleDataCenterSubpages = computed(() => DATA_CENTER_SUBPAGES.value.filter(page => page.viewPages ? page.viewPages.some(key => canAdminPage(key)) : canAdminPage(page.permissionKey)))
 const PLATFORM_SUBPAGES = computed(() => adminSubpages('platform', adminPageCatalog.value))
 const POINTS_SUBPAGES = computed(() => adminSubpages('points', adminPageCatalog.value))
 const SETTINGS_SUBPAGES = computed(() => adminSubpages('settings', adminPageCatalog.value))
-const visibleSettingsSubpages = computed(() => SETTINGS_SUBPAGES.value.filter(page => canAdminPage(page.permissionKey)))
+const visibleSettingsSubpages = computed(() => SETTINGS_SUBPAGES.value.filter(page => page.viewPages ? page.viewPages.some(key => canAdminPage(key)) : canAdminPage(page.permissionKey)))
 const visiblePlatformSubpages = computed(() => PLATFORM_SUBPAGES.value.filter(page => canAdminPage(page.permissionKey) || page.key === 'designer' && canAdminPage('platform.scene')))
 const visiblePointsSubpages = computed(() => POINTS_SUBPAGES.value.filter(page => canAdminPage(page.permissionKey)))
 function canSelectTab(key) {
@@ -214,7 +224,7 @@ async function databaseTabKey(event, index) {
 }
 
 const pointsSubpage = ref(restoreSubpage(storedAdminUiState.pointsSubpage, POINTS_SUBPAGES.value, 'mapping'))
-const dataCenterSection = ref(storedAdminUiState.dataCenterSection === 'alarms' ? 'mapping' : storedAdminUiState.dataCenterSection || 'tables')
+const dataCenterSection = ref(storedAdminUiState.dataCenterSection === 'alarms' ? 'mapping' : storedAdminUiState.dataCenterSection || 'collector')
 const dataCenterFactoryId = ref(getFactoryScope())
 const dataCenterRef = ref(null)
 const dataCenterSourceRef = ref(null)
@@ -231,7 +241,7 @@ const controlPermissionPage = computed(() => currentPermissionPage.value === 'se
 // Saved tab/focus state is navigation data, never an authorization grant.
 watch([() => adminSession.pagePermissions, adminPageCatalog], () => {
     if (!visiblePlatformSubpages.value.some(page => page.key === platformSubpage.value)) platformSubpage.value = visiblePlatformSubpages.value[0]?.key || ''
-    if (!canAdminPage(`settings.${settingsSubpage.value}`)) settingsSubpage.value = visibleSettingsSubpages.value[0]?.key || ''
+    if (!visibleSettingsSubpages.value.some(page => page.key === settingsSubpage.value)) settingsSubpage.value = visibleSettingsSubpages.value[0]?.key || ''
     if (!visiblePointsSubpages.value.some(page => page.key === pointsSubpage.value)) pointsSubpage.value = visiblePointsSubpages.value[0]?.key || ''
     if (!visibleDataCenterSubpages.value.some(page => page.key === (dataCenterSection.value === 'table-editor' ? 'tables' : dataCenterSection.value))) dataCenterSection.value = visibleDataCenterSubpages.value[0]?.key || ''
     if (!canSelectTab(activeTab.value)) activeTab.value = [...new Set([
@@ -270,15 +280,25 @@ async function selectPlatformSubpage(key) {
 }
 
 async function selectSettingsSubpage(key) {
-    if (!canAdminPage(`settings.${key}`)) return
-    settingsSubpage.value = key
+    if (key === 'data') {
+        await openDataCenterSection('collector')
+        return
+    }
+    const targetKey = key === 'performance' ? 'runtime' : key
+    if (!visibleSettingsSubpages.value.some(page => page.key === targetKey)) return
+    settingsSubpage.value = targetKey
     await nextTick()
     adminContentRef.value?.scrollTo({ top: 0, behavior: 'smooth' })
 }
 
 async function openSettingsSubpage(key) {
-    if (!canAdminPage(`settings.${key}`)) return
-    settingsSubpage.value = key
+    if (key === 'data') {
+        await openDataCenterSection('collector')
+        return
+    }
+    const targetKey = key === 'performance' ? 'runtime' : key
+    if (!visibleSettingsSubpages.value.some(page => page.key === targetKey)) return
+    settingsSubpage.value = targetKey
     selectAdminTab('settings')
     await nextTick()
     adminContentRef.value?.scrollTo({ top: 0, behavior: 'smooth' })
@@ -298,6 +318,7 @@ const navIconPaths = {
     animation: ['M8 5l11 7-11 7z', 'M4 5v14'],
     platform: ['M5 5h6v6H5z', 'M13 5h6v6h-6z', 'M5 13h6v6H5z', 'M13 13h6v6h-6z'],
     data: ['M4 7h16', 'M4 12h16', 'M4 17h16', 'M7 7v10', 'M17 7v10'],
+    collector: ['M3 12h4l2.5-6 5 12 2.5-6H21'],
     'data-tables': ['M3 4h18v16H3z', 'M3 10h18', 'M3 15h18', 'M10 10v10'],
     'data-sources': ['M4 5c0-4 16-4 16 0s-16 4-16 0', 'M4 5v6c0 4 16 4 16 0V5', 'M4 11v6c0 4 16 4 16 0v-6'],
     points: ['M5 12h4', 'M15 12h4', 'M9 12a3 3 0 1 0 6 0a3 3 0 0 0-6 0', 'M12 5V3', 'M12 21v-2'],
@@ -611,13 +632,29 @@ async function saveRuntimeSettingsWithTrack() {
     savedAutoStartEnabled.value = Boolean(runtimeSettings.auto_start_enabled)
     return result
 }
-watch([activeTab, settingsSubpage], ([tab, page]) => {
-    if (tab === 'settings' && page === 'performance') {
-        savedQualitySelection.value = qualitySelection.value
-        queryNativeQuality()
+const runtimeAndQualityDirty = computed(() => runtimeAutoStartDirty.value || performanceDirty.value)
+const runtimeAndQualityCanSave = computed(() => (runtimeAutoStartDirty.value && canAdminPage('settings.runtime', 'edit')) || (performanceDirty.value && canAdminPage('settings.performance', 'edit')))
+async function saveRuntimeAndQuality() {
+    if (runtimeAutoStartDirty.value && canAdminPage('settings.runtime', 'edit')) {
+        await saveRuntimeSettingsWithTrack()
     }
-    if (tab === 'settings' && page === 'runtime') {
-        savedAutoStartEnabled.value = Boolean(runtimeSettings.auto_start_enabled)
+    if (performanceDirty.value && canAdminPage('settings.performance', 'edit')) {
+        await saveSettings('settings.performance')
+    }
+}
+function discardRuntimeAndQuality() {
+    if (runtimeAutoStartDirty.value) discardRuntimeAutoStartChanges()
+    if (performanceDirty.value) discardQualityChanges()
+}
+watch([activeTab, settingsSubpage], ([tab, page]) => {
+    if (tab === 'settings' && (page === 'performance' || page === 'runtime')) {
+        if (canAdminPage('settings.performance')) {
+            savedQualitySelection.value = qualitySelection.value
+            queryNativeQuality()
+        }
+        if (canAdminPage('settings.runtime')) {
+            savedAutoStartEnabled.value = Boolean(runtimeSettings.auto_start_enabled)
+        }
     }
 })
 
@@ -5296,28 +5333,12 @@ function savePointsPage() {
         <div class="admin-body">
             <!-- 左侧 Tab 导航 -->
             <nav class="admin-nav">
-                <button
-                    v-for="tab in mainTabs.slice(0, 1).filter(tab => canSelectTab(tab.key))"
-                    :key="tab.key"
-                    type="button"
-                    class="nav-item"
-                    :class="{ active: activeTab === tab.key }"
-                    :title="tab.label"
-                    @click="selectAdminTab(tab.key)"
-                >
-                    <span class="nav-icon" aria-hidden="true">
-                        <svg viewBox="0 0 24 24">
-                            <path v-for="(path, index) in (navIconPaths[tab.key] || navIconPaths[tab.icon])" :key="index" :d="path" />
-                        </svg>
-                    </span>
-                    <span class="nav-label">{{ tab.label }}</span>
-                </button>
                 <div v-if="visibleFactoryTabs.length" class="nav-group" :class="{ active: factoryTabKeys.includes(activeTab), open: isFactoryMenuOpen }">
                     <button
                         type="button"
                         class="nav-item nav-group-toggle"
                         :class="{ active: factoryTabKeys.includes(activeTab) }"
-                        title="工厂建模"
+                        title="现场建模"
                         @click="isFactoryMenuOpen = !isFactoryMenuOpen"
                     >
                         <span class="nav-icon" aria-hidden="true">
@@ -5325,7 +5346,7 @@ function savePointsPage() {
                                 <path v-for="(path, index) in navIconPaths.factory" :key="index" :d="path" />
                             </svg>
                         </span>
-                        <span class="nav-label">工厂建模</span>
+                        <span class="nav-label">现场建模</span>
                         <span class="nav-chevron">⌄</span>
                     </button>
                     <Transition name="nav-submenu">
@@ -5352,12 +5373,12 @@ function savePointsPage() {
                 <template v-for="tab in visibleMainTabs.filter(tab => tab.key !== 'factories')" :key="tab.key">
                 <div v-if="tab.key === 'models'" class="nav-group" data-testid="model-library-nav"
                     :class="{ active: modelTabKeys.includes(activeTab), open: isModelsMenuOpen }">
-                    <button type="button" class="nav-item nav-group-toggle" title="模型库"
+                    <button type="button" class="nav-item nav-group-toggle" title="模型资产"
                         :class="{ active: modelTabKeys.includes(activeTab) }"
                         :aria-expanded="isModelsMenuOpen || isAdminNavCollapsed" aria-controls="model-library-submenu"
                         @click="isModelsMenuOpen = !isModelsMenuOpen">
                         <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path v-for="(path, index) in navIconPaths.models" :key="index" :d="path" /></svg></span>
-                        <span class="nav-label">模型库</span><span class="nav-chevron">⌄</span>
+                        <span class="nav-label">模型资产</span><span class="nav-chevron">⌄</span>
                     </button>
                     <Transition name="nav-submenu">
                         <div v-if="isModelsMenuOpen || isAdminNavCollapsed" id="model-library-submenu" class="nav-submenu">
@@ -5371,20 +5392,20 @@ function savePointsPage() {
                 </div>
                 <div v-else-if="tab.key === 'data-center'" class="nav-group" data-testid="data-center-nav"
                     :class="{ active: activeTab === 'data-center', open: isDataCenterMenuOpen }">
-                    <button type="button" class="nav-item nav-group-toggle" title="数据中心"
+                    <button type="button" class="nav-item nav-group-toggle" title="数据与采集"
                         :class="{ active: activeTab === 'data-center' }"
                         :aria-expanded="isDataCenterMenuOpen || isAdminNavCollapsed" aria-controls="data-center-submenu"
                         @click="isDataCenterMenuOpen = !isDataCenterMenuOpen">
                         <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path v-for="(path, index) in navIconPaths.data" :key="index" :d="path" /></svg></span>
-                        <span class="nav-label">数据中心</span><span class="nav-chevron">⌄</span>
+                        <span class="nav-label">数据与采集</span><span class="nav-chevron">⌄</span>
                     </button>
                     <Transition name="nav-submenu">
-                        <div v-if="isDataCenterMenuOpen || isAdminNavCollapsed" id="data-center-submenu" class="nav-submenu" aria-label="数据中心子菜单">
+                        <div v-if="isDataCenterMenuOpen || isAdminNavCollapsed" id="data-center-submenu" class="nav-submenu" aria-label="数据与采集子菜单">
                             <button v-for="child in visibleDataCenterSubpages" :key="child.key" type="button" class="nav-item nav-subitem"
                                 :class="{ active: activeTab === 'data-center' && child.key === (dataCenterSection === 'table-editor' ? 'tables' : dataCenterSection) }"
                                 :aria-current="activeTab === 'data-center' && child.key === (dataCenterSection === 'table-editor' ? 'tables' : dataCenterSection) ? 'page' : undefined"
                                 :title="child.label" :data-data-center-section="child.key" @click="openDataCenterSection(child.key)">
-                                <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path v-for="(path, index) in (navIconPaths[child.key === 'mapping' ? 'points' : child.key === 'monitor' ? 'point-monitor' : child.key === 'tables' ? 'data-tables' : 'data-sources'])" :key="index" :d="path" /></svg></span>
+                                <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path v-for="(path, index) in (navIconPaths[child.key === 'collector' ? 'collector' : child.key === 'mapping' ? 'points' : child.key === 'monitor' ? 'point-monitor' : child.key === 'tables' ? 'data-tables' : 'data-sources'])" :key="index" :d="path" /></svg></span>
                                 <span class="nav-label">{{ child.label }}</span>
                             </button>
                         </div>
@@ -6051,16 +6072,6 @@ function savePointsPage() {
                                 <span>下一步将在 {{ getWorkshopLayout(selectedWorkshopEditor).size.width }} × {{ getWorkshopLayout(selectedWorkshopEditor).size.depth }} 米范围内按比例展示产线。</span>
                             </div>
                         </section>
-                        <UnsavedChangesBar
-                            :dirty="workshopSpatialDirty"
-                            :saving="workshopSavingId === selectedWorkshopEditor.id"
-                            :can-save="canAdminPage(controlPermissionPage, 'edit')"
-                            message="车间空间参数有未保存修改"
-                            save-label="保存车间空间"
-                            discard-label="放弃修改"
-                            @save="saveWorkshopSpatialLayout()"
-                            @discard="resetWorkshopSpatialPreview"
-                        />
                     </template>
 
                     <div v-else class="workshop-loading-state">正在加载车间空间与产线布局...</div>
@@ -6494,17 +6505,10 @@ function savePointsPage() {
                     </div>
                 </div>
 
-                <!-- ======== 用户与权限 ======== -->
-                <div v-if="activeTab === 'users' && adminSession.permissions.manageUsers" class="tab-content users-management-tab">
-                    <h2>用户与权限</h2>
-                    <p class="desc">为现场账户分配大屏查看、启动、投屏和备份权限。账户通过独立列表管理，不再把每个账户的完整编辑表单铺在页面里。</p>
-                    <PlatformUsersSettings />
-                </div>
-
                 <!-- ======== 画面组件配置 ======== -->
                 <div v-if="activeTab === 'platform'" class="tab-content">
-                    <h2>画面组件配置</h2>
-                    <p class="desc">配置画面、地图、加载画面与场景光效。</p>
+                    <h2>大屏画面</h2>
+                    <p class="desc">配置大屏组件布局、集团地图、加载画面与场景光效。</p>
 
                     <div class="secondary-page-nav-shell">
                         <nav v-sliding-pill class="secondary-page-nav" aria-label="画面组件设置分类">
@@ -6767,6 +6771,10 @@ function savePointsPage() {
                 <DataCenterWorkspace v-if="activeTab === 'data-center'" ref="dataCenterRef" :factory-id="dataCenterFactoryId" :devices="devices" :active-section="dataCenterSection"
                     :sections="visibleDataCenterSubpages" :can-edit="canAdminPage('settings.database', 'edit')"
                     :can-delete="canAdminPage('settings.database', 'delete')" :confirm="confirm" @navigate="selectDataCenterSection">
+                    <div v-if="dataCenterSection === 'collector' && canAdminPage('settings.data')" class="tab-content" data-testid="data-center-collector">
+                        <CollectorRuntimePanel :confirm="confirm" :alert="alert" @open-plugins="openSettingsSubpage('plugins')" />
+                        <FactoryCollectionSettings />
+                    </div>
                     <DataSourceWorkspace v-if="['sources','table-editor'].includes(dataCenterSection) && canAdminPage('settings.database')" ref="dataCenterSourceRef"
                         :mode="dataCenterSection === 'table-editor' ? 'datasets' : 'connections'"
                         :connections="dataSourceConnections" :draft="dataSourceEditor"
@@ -6776,8 +6784,6 @@ function savePointsPage() {
                         @save="saveExternalDataSource" @remove="removeExternalDataSource" @open-plc="selectAdminTab('devices')" />
                 <!-- ======== 点位映射 ======== -->
                 <div v-if="isPointMappingWorkspace" class="tab-content" data-testid="points-workspace">
-                    <DataCenterCollectorStrip @open-collector="openSettingsSubpage('data')" @open-plugins="openSettingsSubpage('plugins')" />
-
                     <p class="desc">配置点位名称、PLC 地址和采集周期。报警点位名称即报警文本，触发条件在同一行设置。</p>
 
                     <div class="form-row points-filter-toolbar">
@@ -7002,7 +7008,6 @@ function savePointsPage() {
                 <div v-if="isPointMonitorWorkspace" data-testid="data-center-monitor" class="tab-content">
                     <h2>PLC 点位实时监视</h2>
                     <p class="desc">查看已配置 PLC 点位的实时值、质量、标准地址和最近读取时间。这里读取的是后端采集缓存，不会因为刷新页面而强行插队读取 PLC。</p>
-                    <DataCenterCollectorStrip @open-collector="openSettingsSubpage('data')" @open-plugins="openSettingsSubpage('plugins')" />
 
                     <div class="point-monitor-controls">
                         <div class="form-row point-monitor-toolbar">
@@ -7159,11 +7164,11 @@ function savePointsPage() {
 
                 <!-- ======== 系统设置 ======== -->
                 <div v-if="activeTab === 'settings'" class="tab-content">
-                    <h2>系统设置</h2>
-                    <p class="desc">按需管理扩展插件、运行与系统维护；数据源、数据表与点位配置位于数据中心。</p>
+                    <h2>系统与扩展</h2>
+                    <p class="desc">管理离线扩展插件、运行与画质、数据库备份、项目迁移、用户安全及授权版本。</p>
 
                     <div class="secondary-page-nav-shell">
-                        <nav v-sliding-pill class="secondary-page-nav" aria-label="系统设置分类">
+                        <nav v-sliding-pill class="secondary-page-nav" aria-label="系统与扩展分类">
                             <button
                                 v-for="(item, index) in visibleSettingsSubpages"
                                 :key="item.key"
@@ -7176,7 +7181,7 @@ function savePointsPage() {
                             >
                                 <span class="secondary-page-number">{{ String(index + 1).padStart(2, '0') }}</span>
                                 <span class="secondary-page-copy">
-                                    <strong>{{ item.key === 'runtime' && !(castState.ffmpegAvailable || castState.casting) ? '运行设置' : item.label }}</strong>
+                                    <strong>{{ item.key === 'runtime' && (castState.ffmpegAvailable || castState.casting) ? '运行、投屏与画质' : item.label }}</strong>
                                     <small>{{ item.description }}</small>
                                 </span>
                                 <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m7.5 4.75 5.25 5.25-5.25 5.25" /></svg>
@@ -7187,13 +7192,13 @@ function savePointsPage() {
                     <ExtensionPluginsPanel
                         v-if="settingsSubpage === 'plugins'"
                         :confirm="confirm"
-                        @open-collector="selectSettingsSubpage('data')"
+                        @open-collector="openDataCenterSection('collector')"
                         @open-cast="selectSettingsSubpage('runtime')"
                         @cast-changed="loadCastDevices"
                         @collector-changed="loadEngineStatus"
                     />
 
-                    <AdminSecuritySettings v-if="settingsSubpage === 'security' && adminSession.permissions.manageUsers" />
+                    <UsersAndSecuritySettings v-if="settingsSubpage === 'security' && adminSession.permissions.manageUsers" />
 
                     <ProjectMigrationSettings v-if="settingsSubpage === 'migration' && canAdminPage('settings.migration')" />
 
@@ -7614,12 +7619,12 @@ function savePointsPage() {
                             <p v-if="databaseSection === 'site' && !siteBackupStatus.supported" id="database-panel-site" role="tabpanel" aria-labelledby="database-tab-site" class="empty-hint">当前整站灾备服务不可用。</p>
                         </div>
 
-                        <!-- ===== 运行与投屏 ===== -->
+                        <!-- ===== 运行与画质 ===== -->
                         <div v-show="settingsSubpage === 'runtime'" class="settings-section runtime-settings-section secondary-page-panel">
-                            <h3 class="section-title">{{ castState.ffmpegAvailable || castState.casting ? '运行与投屏' : '运行设置' }}</h3>
+                            <h3 class="section-title">{{ castState.ffmpegAvailable || castState.casting ? '运行、投屏与画质' : '运行与画质' }}</h3>
 
                             <!-- 仅在已安装局域网电视投屏插件（或正在投屏）时显示投屏面板 -->
-                            <section v-if="castState.ffmpegAvailable || castState.casting" class="cast-device-panel">
+                            <section v-if="canAdminPage('settings.runtime') && (castState.ffmpegAvailable || castState.casting)" class="cast-device-panel">
                                 <div class="cast-panel-heading">
                                     <div>
                                         <strong>局域网电视投屏</strong>
@@ -7701,7 +7706,7 @@ function savePointsPage() {
                                 <p v-if="castState.ignoredCount" class="runtime-help">已自动排除 {{ castState.ignoredCount }} 个本机或虚拟媒体设备。</p>
                             </section>
 
-                            <div class="runtime-settings-grid">
+                            <div v-if="canAdminPage('settings.runtime')" class="runtime-settings-grid">
                                 <section class="runtime-card">
                                     <div class="runtime-card-heading">
                                         <div>
@@ -7713,80 +7718,63 @@ function savePointsPage() {
                                         </span>
                                     </div>
                                     <label class="runtime-toggle-row">
-                                        <input v-model="runtimeSettings.auto_start_enabled" type="checkbox" :disabled="!runtimeSettings.auto_start_supported"  v-permission="{ page: controlPermissionPage, action: 'edit' }"/>
+                                        <input v-model="runtimeSettings.auto_start_enabled" type="checkbox" :disabled="!runtimeSettings.auto_start_supported"  v-permission="{ page: 'settings.runtime', action: 'edit' }"/>
                                         <span class="runtime-toggle-track"><span></span></span>
                                         <span>{{ runtimeSettings.auto_start_enabled ? '已开启' : '已关闭' }}</span>
                                     </label>
                                     <p class="runtime-help">
                                         安装版保存后由桌面程序立即同步到 Windows 登录项；开发环境只保存配置，不会修改当前电脑的自启动项。
                                     </p>
-                                    <button class="btn btn-primary runtime-save-button" type="button" @click="saveRuntimeSettingsWithTrack" :disabled="runtimeSaving" v-permission="{ page: controlPermissionPage, action: 'edit' }">
-                                        {{ runtimeSaving ? '保存中...' : '保存运行配置' }}
-                                    </button>
                                     <p v-if="runtimeMessage" class="runtime-message">{{ runtimeMessage }}</p>
                                 </section>
                             </div>
+
+                            <div v-if="canAdminPage('settings.performance')" class="runtime-settings-grid" style="margin-top: 16px;">
+                                <section class="runtime-card">
+                                    <div class="runtime-card-heading">
+                                        <div>
+                                            <strong>Unity 原生客户端画质</strong>
+                                            <p>按现场电脑显卡规格调整渲染档位，与大屏和 F1 / F2 / F3 同步。</p>
+                                        </div>
+                                    </div>
+                                    <div class="settings-grid" style="margin-top: 12px;">
+                                        <label>现场电脑画质档位
+                                            <select v-model="qualitySelection" class="input" aria-label="现场电脑画质档位" v-permission="{ page: 'settings.performance', action: 'edit' }">
+                                                <option value="auto">自动识别（推荐）</option>
+                                                <option value="integrated_gpu">核显稳定档</option>
+                                                <option value="balanced">均衡专业档</option>
+                                                <option value="showcase">展示高画质档</option>
+                                            </select>
+                                        </label>
+                                    </div>
+                                    <div class="mode-hint render-profile-hint">
+                                        <template v-if="qualitySelection === 'integrated_gpu'">
+                                            <p><strong>核显稳定档：</strong>降低内部渲染分辨率、附加灯阴影和反射开销，模型面数与贴图内容不变。</p>
+                                        </template>
+                                        <template v-else-if="qualitySelection === 'balanced'">
+                                            <p><strong>均衡专业档：</strong>完整 PBR、4× MSAA、专业后处理与中距离阴影，适合开发机和普通独显。</p>
+                                        </template>
+                                        <template v-else-if="qualitySelection === 'showcase'">
+                                            <p><strong>展示高画质档：</strong>更高内部渲染比例、远距离阴影与反射，适合展厅高性能电脑。</p>
+                                        </template>
+                                        <template v-else>
+                                            <p><strong>自动识别：</strong>按显卡名称和显存选择档位。</p>
+                                        </template>
+                                        <p>保存后下次启动继续生效。</p>
+                                    </div>
+                                </section>
+                            </div>
+
                             <UnsavedChangesBar
-                                :dirty="runtimeAutoStartDirty"
+                                :dirty="runtimeAndQualityDirty"
                                 :saving="runtimeSaving"
-                                :can-save="canAdminPage(controlPermissionPage, 'edit')"
-                                message="开机自启动配置尚未保存"
-                                save-label="保存运行配置"
-                                @save="saveRuntimeSettingsWithTrack"
-                                @discard="discardRuntimeAutoStartChanges"
+                                :can-save="runtimeAndQualityCanSave"
+                                message="运行或画质参数尚未保存"
+                                save-label="保存运行与画质"
+                                @save="saveRuntimeAndQuality"
+                                @discard="discardRuntimeAndQuality"
                             />
                         </div>
-
-                        <!-- ===== Unity 原生客户端画质 ===== -->
-                        <div v-show="settingsSubpage === 'performance'" class="settings-section secondary-page-panel">
-                            <h3 class="section-title">Unity 原生客户端画质</h3>
-                            <div class="settings-grid">
-                                <label>现场电脑画质档位
-                                    <select v-model="qualitySelection" class="input" aria-label="现场电脑画质档位" v-permission="{ page: controlPermissionPage, action: 'edit' }">
-                                        <option value="auto">自动识别（推荐）</option>
-                                        <option value="integrated_gpu">核显稳定档</option>
-                                        <option value="balanced">均衡专业档</option>
-                                        <option value="showcase">展示高画质档</option>
-                                    </select>
-                                </label>
-                            </div>
-                            <div class="mode-hint render-profile-hint">
-                                <template v-if="qualitySelection === 'integrated_gpu'">
-                                    <p><strong>核显稳定档：</strong>降低内部渲染分辨率、附加灯阴影和反射开销，模型面数与贴图内容不变。</p>
-                                </template>
-                                <template v-else-if="qualitySelection === 'balanced'">
-                                    <p><strong>均衡专业档：</strong>完整 PBR、4× MSAA、专业后处理与中距离阴影，适合开发机和普通独显。</p>
-                                </template>
-                                <template v-else-if="qualitySelection === 'showcase'">
-                                    <p><strong>展示高画质档：</strong>更高内部渲染比例、远距离阴影与反射，适合展厅高性能电脑。</p>
-                                </template>
-                                <template v-else>
-                                    <p><strong>自动识别：</strong>按显卡名称和显存选择档位。</p>
-                                </template>
-                                <p>与大屏和 F1 / F2 / F3 同步，保存后保留设置。</p>
-                            </div>
-                        </div>
-
-                        <!-- ===== 数据通路选择 ===== -->
-                        <div v-show="settingsSubpage === 'data'" class="settings-section secondary-page-panel">
-                            <CollectorRuntimePanel v-if="settingsSubpage === 'data'" :confirm="confirm" :alert="alert" />
-                            <FactoryCollectionSettings v-if="settingsSubpage === 'data'" />
-                        </div>
-
-                        <button
-                            v-if="settingsSubpage === 'performance'"
-                            @click="saveSettings(currentPermissionPage)"
-                            class="btn btn-primary secondary-page-save"
-                         v-permission="{ page: controlPermissionPage, action: 'edit' }">保存当前参数</button>
-                        <UnsavedChangesBar
-                            v-if="settingsSubpage === 'performance'"
-                            :dirty="performanceDirty"
-                            :can-save="canAdminPage(controlPermissionPage, 'edit')"
-                            message="画质档位已调整，保存后下次启动继续生效"
-                            save-label="保存画质设置"
-                            @save="saveSettings(currentPermissionPage)"
-                            @discard="discardQualityChanges"
-                        />
                     </div>
                 </div>
 

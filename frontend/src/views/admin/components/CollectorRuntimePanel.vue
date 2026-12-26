@@ -13,6 +13,7 @@ const props = defineProps({
   pollCollectorInstallStatus: { type: Function, default: null },
   controlCollectorInstall: { type: Function, default: null }
 })
+const emit = defineEmits(['open-plugins'])
 const data = ref(null), error = ref(''), actionError = ref(''), message = ref(''), busy = ref(false), installing = ref(false), detail = ref(false)
 const pendingPlcSelection = ref(false)
 const installProgress = ref(null)
@@ -290,8 +291,8 @@ onUnmounted(() => { disposed = true; stopInstallPolling(); releaseSessionTransit
 </script>
 <template>
   <section class="collector-runtime" aria-label="采集进程健康状态" :data-state="error ? 'offline' : data?.state">
-    <header><div class="runtime-heading"><span class="health-dot"></span><div><h3>{{ error ? '采集状态未连接' : data?.label || '正在检测采集进程…' }}</h3><p>{{ error || data?.reason || (data?.pluginInstalled===false ? '采集插件未安装' : data?.processRunning ? '已连接独立采集进程' : '自动检测后台采集状态') }}</p></div></div>
-      <nav v-sliding-pill aria-label="采集数据来源"><button :aria-pressed="displayedSource==='external'" :disabled="busy||installing||!data||!!error||!canAdminPage('settings.data','edit')" @click="changeSource('external')">外部接口</button><button :aria-pressed="displayedSource==='integrated_plc'" :disabled="busy||installing||!data||!!error||!canAdminPage('settings.data','edit')" @click="changeSource('integrated_plc')">现场采集</button><button :aria-pressed="displayedSource==='simulation'" :disabled="busy||installing||!data||!!error||!canAdminPage('settings.data','edit')" @click="changeSource('simulation')">模拟演示</button></nav>
+    <header><div class="runtime-heading"><span class="health-dot"></span><div><h3>{{ error ? '采集状态未连接' : data?.label || '正在检测采集进程…' }}</h3><p>{{ error || data?.reason || (data?.pluginInstalled===false ? '仅启用内置数据来源（现场 PLC 采集插件未安装）' : data?.processRunning ? '已连接独立采集进程' : '自动检测后台采集状态') }}</p></div></div>
+      <nav v-sliding-pill aria-label="采集数据来源"><button :aria-pressed="displayedSource==='external'" :disabled="busy||installing||!data||!!error||!canAdminPage('settings.data','edit')" @click="changeSource('external')">外部接口</button><button v-if="data?.pluginInstalled !== false" :aria-pressed="displayedSource==='integrated_plc'" :disabled="busy||installing||!data||!!error||!canAdminPage('settings.data','edit')" @click="changeSource('integrated_plc')">现场采集</button><button :aria-pressed="displayedSource==='simulation'" :disabled="busy||installing||!data||!!error||!canAdminPage('settings.data','edit')" @click="changeSource('simulation')">模拟演示</button></nav>
     </header>
     <p v-if="data && !error" class="runtime-notice" role="status">
       已设置：{{ modeLabels[source] || '未知' }} · 当前运行：{{ modeLabels[actual] || '未确认' }}。
@@ -300,6 +301,10 @@ onUnmounted(() => { disposed = true; stopInstallPolling(); releaseSessionTransit
       <template v-else-if="actual === 'integrated_plc'">只读取已配置的现场点位。采集异常时标明原因，不使用模拟值补齐。</template>
       <template v-else>不启动内置 PLC 读取或模拟器。请为组件绑定外部数据源。</template>
     </p>
+    <div v-if="data && !error && data.pluginInstalled === false && !installProgress" class="plugin-hint-bar" role="status">
+      <span>如需直连车间 PLC 实时采集，请前往「系统与扩展 → 扩展插件」安装现场 PLC 采集插件。</span>
+      <button type="button" class="plugin-btn-ghost" @click="emit('open-plugins')">前往扩展插件</button>
+    </div>
     <div v-if="pendingPlcSelection && data?.pluginInstalled === false && !installProgress" class="plugin-missing-bar" role="alert">
       <span>{{ PLUGIN_MISSING_TIP }}</span>
       <button type="button" class="plugin-btn-primary" @click="startPluginInstallFlow">安装采集插件</button>
@@ -314,42 +319,46 @@ onUnmounted(() => { disposed = true; stopInstallPolling(); releaseSessionTransit
               : (installProgress.state === 'completed' ? '采集插件已安装' : installProgress.state === 'failed' ? '采集插件安装未完成' : installProgress.state === 'paused' ? '已暂停安装采集插件' : '正在安装采集插件')
           }}</strong>
         </div>
-        <span class="plugin-install-percent">{{ installProgress.state === 'failed' ? '未完成' : installProgress.progress + '%' }}</span>
+        <div class="plugin-install-top-right">
+          <span class="plugin-install-percent">{{ installProgress.state === 'failed' ? '未完成' : installProgress.progress + '%' }}</span>
+          <button v-if="installProgress.state === 'completed' || installProgress.state === 'failed'" type="button" class="plugin-install-close" aria-label="关闭提示" title="关闭" @click="dismissInstallProgress">×</button>
+        </div>
       </div>
       <div class="plugin-install-track" role="progressbar" :aria-valuenow="installProgress.progress" aria-valuemin="0" aria-valuemax="100">
         <div class="plugin-install-bar" :style="{ width: (installProgress.state === 'failed' ? 100 : installProgress.progress) + '%' }"></div>
       </div>
       <p class="plugin-install-stage">{{ installProgress.stage }}</p>
       <p v-if="installProgress.detail" class="plugin-install-detail">{{ installProgress.detail }}</p>
-      <div class="plugin-install-actions">
+      <div v-if="installProgress.state === 'running' || installProgress.state === 'paused' || (installProgress.state === 'failed' && installProgress.action === 'install')" class="plugin-install-actions">
         <template v-if="installProgress.state === 'running' || installProgress.state === 'paused'">
           <button v-if="installProgress.action === 'install'" type="button" class="plugin-btn-ghost" :disabled="!installProgress.canPause" :title="installProgress.canPause ? '' : '正在写入系统服务，当前阶段不可暂停'" @click="controlActiveOperation(installProgress.state === 'paused' ? 'resume' : 'pause')">{{ installProgress.state === 'paused' ? '继续' : '暂停' }}</button>
           <button type="button" class="plugin-btn-danger" :disabled="!installProgress.canCancel" @click="controlActiveOperation('cancel')">取消</button>
         </template>
         <template v-else>
           <button v-if="installProgress.state === 'failed' && installProgress.action === 'install'" type="button" class="plugin-btn-primary" @click="startPluginInstallFlow">重试安装</button>
-          <button type="button" class="plugin-btn-ghost" @click="dismissInstallProgress">收起</button>
         </template>
       </div>
     </div>
     <p v-if="actionError && !installProgress && !(pendingPlcSelection && data?.pluginInstalled === false)" role="alert" class="runtime-action-error">{{actionError}}</p>
     <p v-if="data && !error && storageAlert" class="runtime-notice" role="status"><span class="warn">{{ storageAlert }}</span></p>
-    <div class="runtime-metrics"><div><small>正常设备</small><strong>{{error?'—':data?.counts.normal??'—'}}</strong></div><div><small>异常设备</small><strong :class="{warn:!error&&data?.counts.abnormal}">{{error?'—':data?.counts.abnormal??'—'}}</strong></div><div><small>数据响应耗时</small><strong>{{error?'—':milliseconds(data?.process.telemetryDelayMs)}}</strong></div><div><small>最近采样</small><strong>{{error?'—':time(data?.lastSampleAt)}}</strong></div></div>
-    <footer>
-      <span>服务心跳 {{error?'—':milliseconds(data?.process.heartbeatAgeMs)}}</span>
-      <div class="footer-actions">
-        <button v-if="data && !error && data.pluginInstalled === true && canAdminPage('settings.data','edit')" type="button" class="footer-uninstall" :disabled="busy||installing" @click="startPluginUninstallFlow">卸载采集插件</button>
-        <button :aria-expanded="detail" @click="detail=!detail">{{detail?'收起设备与技术详情':'设备状态与详情'}}</button>
+    <template v-if="data?.pluginInstalled !== false">
+      <div class="runtime-metrics"><div><small>正常设备</small><strong>{{error?'—':data?.counts.normal??'—'}}</strong></div><div><small>异常设备</small><strong :class="{warn:!error&&data?.counts.abnormal}">{{error?'—':data?.counts.abnormal??'—'}}</strong></div><div><small>数据响应耗时</small><strong>{{error?'—':milliseconds(data?.process.telemetryDelayMs)}}</strong></div><div><small>最近采样</small><strong>{{error?'—':time(data?.lastSampleAt)}}</strong></div></div>
+      <footer>
+        <span>服务心跳 {{error?'—':milliseconds(data?.process.heartbeatAgeMs)}}</span>
+        <div class="footer-actions">
+          <button v-if="data && !error && data.pluginInstalled === true && canAdminPage('settings.data','edit')" type="button" class="footer-uninstall" :disabled="busy||installing" @click="startPluginUninstallFlow">卸载采集插件</button>
+          <button :aria-expanded="detail" @click="detail=!detail">{{detail?'收起设备与技术详情':'设备状态与详情'}}</button>
+        </div>
+      </footer>
+      <div v-if="detail" class="runtime-devices">
+        <div v-if="data?.process?.pid || data?.process?.memoryRssBytes || data?.process?.restartCount" class="runtime-tech-meta">
+          <span v-if="data?.process.pid">进程 PID {{data.process.pid}}</span>
+          <span v-if="data?.process.memoryRssBytes">内存占用 {{Math.round(data.process.memoryRssBytes/1048576)}} MB</span>
+          <span v-if="data?.process.restartCount">自动恢复 {{data.process.restartCount}} 次</span>
+        </div>
+        <table><thead><tr><th>设备</th><th>状态</th><th>读取耗时</th><th>最近读取</th><th>说明</th></tr></thead><tbody><tr v-for="d in devices" :key="d.deviceId"><td>{{d.name}}</td><td :class="d.state">{{error?'未连接':statusNames[d.state]}}</td><td>{{milliseconds(d.scanMs)}}</td><td>{{time(d.lastReadAt)}}</td><td>{{d.message}}</td></tr></tbody></table><p v-if="!devices.length">暂无启用的采集设备</p>
       </div>
-    </footer>
-    <div v-if="detail" class="runtime-devices">
-      <div v-if="data?.process?.pid || data?.process?.memoryRssBytes || data?.process?.restartCount" class="runtime-tech-meta">
-        <span v-if="data?.process.pid">进程 PID {{data.process.pid}}</span>
-        <span v-if="data?.process.memoryRssBytes">内存占用 {{Math.round(data.process.memoryRssBytes/1048576)}} MB</span>
-        <span v-if="data?.process.restartCount">自动恢复 {{data.process.restartCount}} 次</span>
-      </div>
-      <table><thead><tr><th>设备</th><th>状态</th><th>读取耗时</th><th>最近读取</th><th>说明</th></tr></thead><tbody><tr v-for="d in devices" :key="d.deviceId"><td>{{d.name}}</td><td :class="d.state">{{error?'未连接':statusNames[d.state]}}</td><td>{{milliseconds(d.scanMs)}}</td><td>{{time(d.lastReadAt)}}</td><td>{{d.message}}</td></tr></tbody></table><p v-if="!devices.length">暂无启用的采集设备</p>
-    </div>
+    </template>
     <p v-if="busy" role="status" class="runtime-notice">正在切换数据来源…</p>
     <p v-if="message" role="status" class="runtime-notice">{{message}}</p>
   </section>
@@ -357,6 +366,8 @@ onUnmounted(() => { disposed = true; stopInstallPolling(); releaseSessionTransit
 <style scoped>
 .collector-runtime{border:1px solid #e0e6ef;border-radius:12px;background:white;margin-bottom:18px;padding:20px 22px;color:#28364b}.collector-runtime header,.collector-runtime footer{display:flex;align-items:center;justify-content:space-between;gap:15px;flex-wrap:wrap}.runtime-heading{display:flex;gap:12px;align-items:center}.runtime-heading h3{margin:0;font-size:calc(17px * var(--admin-font-scale, 1))}.runtime-heading p{margin:7px 0 0;font-size:calc(12px * var(--admin-font-scale, 1));color:#8290a3}.health-dot{height:10px;width:10px;border-radius:50%;background:#92a3b6}.collector-runtime[data-state=healthy] .health-dot{background:#36ad86;box-shadow:0 0 0 5px #36ad8612}.collector-runtime[data-state=degraded] .health-dot,.collector-runtime[data-state=starting] .health-dot{background:#d9a449}.collector-runtime[data-state=offline] .health-dot{background:#d66b6b}.collector-runtime[data-state=simulation] .health-dot{background:#6c88d6}nav{display:flex;padding:4px;border:1px solid #e3e9f2;border-radius:24px;background:#f4f7fb}nav button{border:0;padding:8px 16px;border-radius:20px;background:transparent;font:inherit;font-size:calc(12px * var(--admin-font-scale, 1));color:#7c8da4;cursor:pointer}nav button[aria-pressed=true]{background:white;color:#2766c8;box-shadow:0 2px 7px #3e59831a}nav button:disabled{cursor:default}.runtime-metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;padding:22px 0 18px}.runtime-metrics>div{border-right:1px solid #ecf0f5;display:grid;gap:9px}.runtime-metrics>div:last-child{border:0}small{font-size:calc(11px * var(--admin-font-scale, 1));color:#8a97aa}strong{font-size:calc(22px * var(--admin-font-scale, 1));font-weight:600;font-variant-numeric:tabular-nums}.warn,.abnormal{color:#bf6856}footer{font-size:calc(11px * var(--admin-font-scale, 1));color:#93a0b1;border-top:1px solid #edf1f6;padding-top:12px}footer button{border:0;background:transparent;color:#4e77a5;font:inherit;cursor:pointer}.footer-actions{display:flex;align-items:center;gap:14px}.footer-uninstall{color:#b85852}.footer-uninstall:disabled{opacity:.45;cursor:default}.runtime-devices{max-height:235px;overflow:auto;margin-top:16px;border:1px solid #e6ebf2;border-radius:8px}.runtime-tech-meta{display:flex;flex-wrap:wrap;gap:12px;padding:8px 12px;background:#f8fafd;border-bottom:1px solid #edf1f6;font-size:calc(11px * var(--admin-font-scale,1));color:#76879d}table{border-collapse:collapse;width:100%;font-size:calc(12px * var(--admin-font-scale, 1));text-align:left}th{background:#f7f9fc;position:sticky;top:0;color:#8a97aa;font-weight:500}td,th{padding:10px;border-bottom:1px solid #edf1f6;white-space:nowrap}.normal{color:#329073}.runtime-devices p,.runtime-notice{padding:10px;font-size:calc(12px * var(--admin-font-scale, 1));color:#8a97aa}@media(max-width:850px){.runtime-metrics{grid-template-columns:1fr 1fr}.collector-runtime{padding:16px}}
 .runtime-action-error{font-size:calc(12px * var(--admin-font-scale, 1));font-weight:500;color:#d13b3b;padding:0 10px;margin:4px 0 0}
+.plugin-hint-bar{margin:8px 0 4px;padding:11px 14px;border-radius:10px;border:1px solid #e1eaf6;background:#f7faff;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.plugin-hint-bar span{font-size:calc(12px * var(--admin-font-scale, 1));color:#4e637f}
 .plugin-missing-bar{margin:8px 0 4px;padding:12px 14px;border-radius:10px;border:1px solid #f4d0cd;background:#fff7f6;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
 .plugin-missing-bar span{font-size:calc(12px * var(--admin-font-scale, 1));font-weight:500;color:#cf3939}
 .plugin-install-card{margin:10px 0 6px;padding:16px 18px;border-radius:10px;border:1px solid #d6e4fb;background:linear-gradient(180deg,#f7faff 0%,#ffffff 100%);display:grid;gap:10px}
@@ -364,13 +375,16 @@ onUnmounted(() => { disposed = true; stopInstallPolling(); releaseSessionTransit
 .plugin-install-card.is-completed{border-color:#bfe7d7;background:linear-gradient(180deg,#f3fcf8 0%,#ffffff 100%)}
 .plugin-install-card.is-failed{border-color:#f2c7c3;background:linear-gradient(180deg,#fff6f5 0%,#ffffff 100%)}
 .plugin-install-top{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.plugin-install-top-right{display:inline-flex;align-items:center;gap:6px;flex:none}
+.plugin-install-close{display:inline-grid;place-items:center;width:22px;height:22px;padding:0;border:0;border-radius:6px;background:transparent;color:#6b7d94;font-size:16px;line-height:1;cursor:pointer}
+.plugin-install-close:hover{background:rgba(15,23,42,.08);color:#1e293b}
 .plugin-install-title{display:flex;align-items:center;gap:8px}
 .plugin-install-title strong{font-size:calc(13px * var(--admin-font-scale, 1));font-weight:600;color:#1e3552}
 .plugin-install-dot{width:8px;height:8px;border-radius:50%;background:#2d74e7;box-shadow:0 0 0 4px #2d74e720;animation:plugin-pulse 1.6s ease-in-out infinite}
 .plugin-install-card.is-paused .plugin-install-dot{background:#d99a32;box-shadow:0 0 0 4px #d99a3220;animation:none}
 .plugin-install-card.is-completed .plugin-install-dot{background:#2ea67a;box-shadow:0 0 0 4px #2ea67a22;animation:none}
 .plugin-install-card.is-failed .plugin-install-dot{background:#d13b3b;box-shadow:0 0 0 4px #d13b3b20;animation:none}
-.plugin-install-percent{font-size:calc(13px * var(--admin-font-scale, 1));font-weight:600;color:#2766c8;font-variant-numeric:tabular-nums}
+.plugin-install-percent{font-size:calc(13px * var(--admin-font-scale, 1));font-weight:600;color:#2766c8;font-variant-numeric:tabular-nums;white-space:nowrap}
 .plugin-install-card.is-paused .plugin-install-percent{color:#b67c1f}
 .plugin-install-card.is-completed .plugin-install-percent{color:#238b65}
 .plugin-install-card.is-failed .plugin-install-percent{color:#c93535}
