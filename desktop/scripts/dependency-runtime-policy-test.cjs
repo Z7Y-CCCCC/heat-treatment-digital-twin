@@ -6,13 +6,17 @@ const tar=require('tar');
 const { fixture,root }=require('./installer-test-fixtures.cjs');
 const { dependencyRuntimePlan,runtimeFile,POLICY_VERSION }=require('./dependency-runtime-policy.cjs');
 function put(source,name,value='fixture'){const file=path.join(source,name);fs.mkdirSync(path.dirname(file),{recursive:true});fs.writeFileSync(file,value);}
-test('runtime pruning keeps licenses, binary/config/certificate assets and explicit runtime exports, not TypeScript declarations',t=>{
+test('runtime pruning strips C/C++ build sources, foreign prebuilds, and display-excluded PLC drivers while keeping licenses and runtime entries',t=>{
     const f=fixture(t),source=path.join(f.directory,'modules');
     put(source,'example/package.json',JSON.stringify({main:'entry.ts',bin:{tool:'bin/tool.cts'},exports:{'./other':{types:'./other.d.ts',default:'./runtime/*.ts'}}}));
-    for(const name of ['entry.ts','bin/tool.cts','runtime/used.ts','other.d.ts','README.md','debug.js.map','unreferenced.ts','LICENSE.md','COPYING.markdown','NOTICE','NOTICE.md','ThirdPartyNotices.md','code.js','tls/certificate.pem','config.json','native.node','ca.der'])put(source,'example/'+name);
-    const plan=dependencyRuntimePlan(source);assert.equal(plan.policy,POLICY_VERSION);
-    for(const name of ['entry.ts','bin/tool.cts','runtime/used.ts','LICENSE.md','COPYING.markdown','NOTICE','code.js','tls/certificate.pem','config.json','native.node','ca.der'])assert.ok(plan.files.includes('example/'+name),name);
-    for(const name of ['other.d.ts','README.md','debug.js.map','unreferenced.ts'])assert.equal(plan.files.includes('example/'+name),false,name);
+    for(const name of ['entry.ts','bin/tool.cts','runtime/used.ts','other.d.ts','README.md','debug.js.map','unreferenced.ts','LICENSE.md','COPYING.markdown','NOTICE','NOTICE.md','ThirdPartyNotices.md','code.js','tls/certificate.pem','config.json','native.node','ca.der','deps/sqlite3.c','src/addon.cpp','prebuilds/win32-x64/ok.node','prebuilds/ios-arm64/drop.bare'])put(source,'example/'+name);
+    put(source,'nodes7/package.json','{"main":"index.js"}');put(source,'nodes7/index.js','module.exports=1');
+    const plan=dependencyRuntimePlan(source,{platform:'win32',arch:'x64'});assert.equal(plan.policy,POLICY_VERSION);
+    for(const name of ['entry.ts','bin/tool.cts','runtime/used.ts','LICENSE.md','COPYING.markdown','NOTICE','code.js','tls/certificate.pem','config.json','native.node','ca.der','prebuilds/win32-x64/ok.node'])assert.ok(plan.files.includes('example/'+name),name);
+    for(const name of ['other.d.ts','README.md','debug.js.map','unreferenced.ts','deps/sqlite3.c','src/addon.cpp','prebuilds/ios-arm64/drop.bare'])assert.equal(plan.files.includes('example/'+name),false,name);
+    assert.ok(plan.files.includes('nodes7/index.js'));
+    const displayPlan=dependencyRuntimePlan(source,{profile:'display',platform:'win32',arch:'x64'});
+    assert.equal(displayPlan.files.includes('nodes7/index.js'),false);
     assert.equal(plan.filter('./example/runtime'),true);assert.equal(plan.filter('./example/other.d.ts'),false);
     assert.equal(runtimeFile('LICENSE.md'),true);assert.equal(runtimeFile('foo.mjs'),true);
 });

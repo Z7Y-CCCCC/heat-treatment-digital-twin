@@ -244,7 +244,7 @@ async function main() {
             }
         }
         fs.copyFileSync(nodeBinary, path.join(runtimeDir, 'node.exe'));
-        await prepareDependencyArchive(backendNodeModules, path.join(desktopDir, '.cache', 'backend-dependencies'), backendDependenciesTar);
+        await prepareDependencyArchive(backendNodeModules, path.join(desktopDir, '.cache', 'backend-dependencies-display'), backendDependenciesTar, undefined, { profile: 'display' });
         if (!fs.existsSync(backendDependenciesTar) || fs.statSync(backendDependenciesTar).size < 1024 * 1024) {
             throw new Error(`后端依赖包生成失败或文件异常：${backendDependenciesTar}`);
         }

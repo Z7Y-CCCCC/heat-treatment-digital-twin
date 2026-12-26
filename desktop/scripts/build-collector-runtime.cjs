@@ -3,6 +3,7 @@ const fs=require('node:fs'),path=require('node:path');
 const crypto=require('node:crypto');
 const {spawnSync}=require('node:child_process');
 const {prepareCollectorPlugin}=require('./prepare-collector-plugin.cjs');
+const {prepareDependencyArchive}=require('./dependency-archive.cjs');
 const {includeRuntimePath}=require('./prepare-mysql-runtime.cjs');
 const {publishDirectory}=require('../directoryPublish.cjs');
 const project=path.resolve(__dirname,'../..');
@@ -30,8 +31,15 @@ async function buildCollectorRuntime({includeWorkspaceAssets=false}={}){
     const fingerprint=sourceFingerprint(),stamp=`${process.pid}-${Date.now()}`,staging=path.join(project,`.collector-runtime.inputs.preparing-${stamp}`),input=path.join(staging,'inputs'),destination=path.join(project,`.collector-runtime.payload.preparing-${stamp}`);
     try {
     fs.mkdirSync(input,{recursive:true});
-    for(const name of ['runtime','licensing','templates','prerequisites','backend-dependencies.tar'])
+    for(const name of ['runtime','licensing','templates','prerequisites'])
         fs.cpSync(path.join(project,'desktop/resources',name),path.join(input,name),{recursive:true});
+    await prepareDependencyArchive(
+        path.join(project,'backend/node_modules'),
+        path.join(project,'desktop/.cache/backend-dependencies-collector'),
+        path.join(input,'backend-dependencies.tar'),
+        undefined,
+        { profile: 'full' }
+    );
     const mysqlSource=path.join(project,'desktop/resources','mysql');
     fs.cpSync(mysqlSource,path.join(input,'mysql'),{recursive:true,filter:file=>includeRuntimePath(mysqlSource,file)});
     const templateFile=path.join(input,'templates','factory-template.db');
