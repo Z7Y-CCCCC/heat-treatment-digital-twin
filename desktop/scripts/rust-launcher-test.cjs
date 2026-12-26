@@ -20,9 +20,13 @@ test('desktop/supervisor.cjs has zero Electron dependency and references only ex
     assert.match(source, /scheduleBackendRestart/);
     assert.match(source, /syncAutoStartOnce/);
     assert.match(source, /ensureExtensionPluginsController\(\)\.handleRequest/);
+    assert.match(source, /showCollectorCenter/);
+    assert.match(source, /showDeploymentWindow/);
+    assert.match(source, /handleDeploymentUiRequest/);
+    assert.match(source, /createServiceControl/);
 });
 
-test('desktop-launcher-rs contains single-instance guard, Job Object, tray menu, and actionable error buttons', () => {
+test('desktop-launcher-rs preserves exact original tray menu items and standalone deployment host', () => {
     const rsDir = path.join(rootDir, 'desktop-launcher-rs');
     const cargo = fs.readFileSync(path.join(rsDir, 'Cargo.toml'), 'utf8');
     assert.match(cargo, /HeatTreatmentDigitalTwinLauncher/);
@@ -31,10 +35,16 @@ test('desktop-launcher-rs contains single-instance guard, Job Object, tray menu,
     const win32 = fs.readFileSync(path.join(rsDir, 'src', 'win32_util.rs'), 'utf8');
     assert.match(win32, /CreateMutexW/);
     assert.match(win32, /SetThreadExecutionState/);
+    assert.match(win32, /MessageBoxW/);
     const tray = fs.readFileSync(path.join(rsDir, 'src', 'tray.rs'), 'utf8');
     assert.match(tray, /Shell_NotifyIconW/);
-    assert.match(tray, /打开后台管理/);
+    assert.match(tray, /"打开软件"/);
+    assert.match(tray, /"采集运行中心…"/);
+    assert.match(tray, /"部署与连接…"/);
+    assert.match(tray, /"退出"/);
     const startup = fs.readFileSync(path.join(rsDir, 'src', 'startup_window.rs'), 'utf8');
     assert.match(startup, /ErrorButtonHit/);
     assert.match(startup, /重试启动/);
+    const standaloneForm = path.join(rootDir, 'native-admin-host', 'StandaloneWebViewForm.cs');
+    assert.ok(fs.existsSync(standaloneForm), 'StandaloneWebViewForm.cs must exist for deployment window');
 });

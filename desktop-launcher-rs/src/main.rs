@@ -32,12 +32,13 @@ use startup_window::{
     ErrorButtonHit, StartupUiState, STARTUP_WIN_HEIGHT, STARTUP_WIN_WIDTH,
 };
 use tray::{
-    load_app_icon, TrayIcon, CMD_OPEN_LOGS, CMD_QUIT, CMD_RESTART_UNITY, CMD_SHOW_ADMIN,
-    CMD_SHOW_DASHBOARD, WM_APP_TRAY,
+    load_app_icon, TrayIcon, CMD_COLLECTOR_CENTER, CMD_DEPLOYMENT, CMD_QUIT, CMD_SHOW_DASHBOARD,
+    WM_APP_TRAY,
 };
 use win32_util::{
     allow_display_sleep, open_shell_path, prevent_display_sleep, set_windows_auto_start,
-    to_wide_null, SingleInstanceGuard, APP_TITLE, WINDOW_CLASS_NAME, WM_APP_WAKE_EXISTING,
+    show_message_box, to_wide_null, SingleInstanceGuard, APP_TITLE, WINDOW_CLASS_NAME,
+    WM_APP_WAKE_EXISTING,
 };
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -50,6 +51,7 @@ struct LauncherRuntime {
     stdin: Arc<Mutex<Option<ChildStdin>>>,
     exe_path: PathBuf,
     shutting_down: bool,
+    relaunch_requested: bool,
 }
 
 thread_local! {
@@ -246,6 +248,16 @@ fn handle_supervisor_message(hwnd: HWND, msg: SupervisorMessage) {
                     );
                 }
             }
+            SupervisorMessage::ShowMessage {
+                title,
+                message,
+                kind,
+            } => {
+                let is_error = kind.eq_ignore_ascii_case("error");
+                thread::spawn(move || {
+                    show_message_box(&title, &message, is_error);
+                });
+            }
             SupervisorMessage::OpenPath { path } => {
                 if !path.is_empty() {
                     open_shell_path(&path);
@@ -253,6 +265,11 @@ fn handle_supervisor_message(hwnd: HWND, msg: SupervisorMessage) {
             }
             SupervisorMessage::SetAutoStart { enabled } => {
                 let _ = set_windows_auto_start(enabled, &rt.exe_path);
+            }
+            SupervisorMessage::Relaunch => {
+                rt.relaunch_requested = true;
+                drop(borrow);
+                initiate_graceful_quit(hwnd, "relaunch");
             }
             SupervisorMessage::QuitAck => {
                 rt.shutting_down = true;
@@ -371,9 +388,8 @@ unsafe extern "system" fn wnd_proc(
             let cmd_id = wparam & 0xFFFF;
             match cmd_id {
                 CMD_SHOW_DASHBOARD => dispatch_action("show_dashboard"),
-                CMD_SHOW_ADMIN => dispatch_action("show_admin"),
-                CMD_RESTART_UNITY => dispatch_action("restart_unity"),
-                CMD_OPEN_LOGS => dispatch_action("open_logs"),
+                CMD_COLLECTOR_CENTER => dispatch_action("open_collector_center"),
+                CMD_DEPLOYMENT => dispatch_action("open_deployment"),
                 CMD_QUIT => initiate_graceful_quit(hwnd, "tray_quit"),
                 _ => {}
             }
@@ -421,8 +437,8 @@ fn dispatch_action(action: &str) {
 }
 
 fn main() {
-    let _instance_guard = match SingleInstanceGuard::acquire_or_wake() {
-        Ok(Some(guard)) => guard,
+    let instance_guard = match SingleInstanceGuard::acquire_or_wake() {
+        Ok(Some(guard)) => Some(guard),
         Ok(None) => return,
         Err(_) => return,
     };
@@ -512,6 +528,7 @@ fn main() {
                 stdin: stdin_arc,
                 exe_path: exe_path.clone(),
                 shutting_down: false,
+                relaunch_requested: false,
             });
         });
 
@@ -530,5 +547,22 @@ fn main() {
         }
     }
 
+    let should_relaunch = STATE.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .map(|rt| rt.relaunch_requested)
+            .unwrap_or(false)
+    });
+
+    drop(job);
+    drop(instance_guard);
     allow_display_sleep();
+
+    if should_relaunch {
+        let relaunch_args: Vec<String> = std::env::args()
+            .skip(1)
+            .filter(|arg| arg != "--configure-deployment" && arg != "--collector-center")
+            .collect();
+        let _ = Command::new(&exe_path).args(relaunch_args).spawn();
+    }
 }

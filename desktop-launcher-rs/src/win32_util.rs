@@ -11,7 +11,10 @@ use windows_sys::Win32::System::Registry::{
 };
 use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
-use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW, SW_SHOWNORMAL};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    FindWindowW, MessageBoxW, PostMessageW, MB_ICONERROR, MB_ICONINFORMATION, MB_OK,
+    MB_SETFOREGROUND, MB_TOPMOST, SW_SHOWNORMAL,
+};
 
 pub const APP_TITLE: &str = "热处理数字孪生大屏";
 pub const WINDOW_CLASS_NAME: &str = "HeatTreatmentDigitalTwinRustLauncherClass";
@@ -97,6 +100,24 @@ pub fn open_shell_path(target: &str) {
             null(),
             null(),
             SW_SHOWNORMAL,
+        );
+    }
+}
+
+pub fn show_message_box(title: &str, message: &str, is_error: bool) {
+    let title_wide = to_wide_null(if title.is_empty() { APP_TITLE } else { title });
+    let msg_wide = to_wide_null(message);
+    let icon = if is_error {
+        MB_ICONERROR
+    } else {
+        MB_ICONINFORMATION
+    };
+    unsafe {
+        MessageBoxW(
+            null_mut(),
+            msg_wide.as_ptr(),
+            title_wide.as_ptr(),
+            MB_OK | icon | MB_TOPMOST | MB_SETFOREGROUND,
         );
     }
 }

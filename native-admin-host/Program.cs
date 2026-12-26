@@ -81,6 +81,29 @@ internal static class Program
             return;
         }
         EnablePerMonitorDpiAwareness();
+        if (StandaloneWindowOptions.TryParse(args, out var standaloneOptions) && standaloneOptions != null)
+        {
+            if (!string.IsNullOrWhiteSpace(standaloneOptions.UserDataFolder))
+            {
+                var userDataRoot = Path.GetDirectoryName(Path.GetFullPath(standaloneOptions.UserDataFolder));
+                if (!string.IsNullOrEmpty(userDataRoot)) LogDirectory = Path.Combine(userDataRoot, "logs");
+            }
+            using var standaloneMutex = new Mutex(true, standaloneOptions.MutexName, out var isStandaloneOwner);
+            if (!isStandaloneOwner)
+            {
+                SignalExistingHost(standaloneOptions.PipeName, "focus");
+                return;
+            }
+            AdminHostLog.Configure(LogDirectory);
+            ApplicationConfiguration.Initialize();
+            try
+            {
+                using var dialogForm = new StandaloneWebViewForm(standaloneOptions);
+                Application.Run(dialogForm);
+            }
+            finally { AdminHostLog.Complete(TimeSpan.FromSeconds(2)); }
+            return;
+        }
         // Prevent the transparent overlay WebView from flashing white before its
         // controller-level background color is applied. Admin pages remain opaque.
         Environment.SetEnvironmentVariable("WEBVIEW2_DEFAULT_BACKGROUND_COLOR", "00000000");

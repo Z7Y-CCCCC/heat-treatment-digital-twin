@@ -39,12 +39,21 @@ pub enum SupervisorMessage {
         #[serde(default)]
         message: String,
     },
+    ShowMessage {
+        #[serde(default)]
+        title: String,
+        #[serde(default)]
+        message: String,
+        #[serde(default)]
+        kind: String,
+    },
     OpenPath {
         path: String,
     },
     SetAutoStart {
         enabled: bool,
     },
+    Relaunch,
     QuitAck,
 }
 
@@ -117,6 +126,26 @@ mod tests {
         assert_eq!(
             encoded,
             "{\"type\":\"action\",\"action\":\"show_dashboard\"}\n"
+        );
+    }
+
+    #[test]
+    fn parses_show_message_and_relaunch() {
+        let msg = parse_supervisor_line(
+            r#"{"type":"show_message","title":"采集运行中心","message":"未找到独立采集运行中心","kind":"info"}"#,
+        )
+        .expect("should parse show_message");
+        assert_eq!(
+            msg,
+            SupervisorMessage::ShowMessage {
+                title: "采集运行中心".into(),
+                message: "未找到独立采集运行中心".into(),
+                kind: "info".into(),
+            }
+        );
+        assert_eq!(
+            parse_supervisor_line(r#"{"type":"relaunch"}"#),
+            Some(SupervisorMessage::Relaunch)
         );
     }
 }

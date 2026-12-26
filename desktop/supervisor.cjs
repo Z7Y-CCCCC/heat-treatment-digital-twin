@@ -27,6 +27,9 @@ const { resolveNativeClientPath, validateNativeClientFiles } = require('./native
 const { createCollectorInstallManager } = require('./collectorInstallFlow.cjs');
 const { createScreenCastPluginManager } = require('./screenCastPluginFlow.cjs');
 const { createExtensionPluginsController } = require('./extensionPluginsControl.cjs');
+const { createServiceControl, collectorCenterArguments } = require('./serviceControl.cjs');
+const { collectorCenterExecutable } = require('./collectorLocation.cjs');
+const { probeCollectorConnection } = require('./connectionHealth.cjs');
 
 const APP_DATA_FOLDER = 'heat-treatment-digital-twin-desktop';
 const FIXED_GATEWAY_PORT = 18081;
@@ -135,6 +138,8 @@ let applicationOrigin = null;
 let desktopControlServer = null;
 let desktopControlOrigin = null;
 let desktopControlToken = null;
+let deploymentUiToken = null;
+let deploymentDialogProcess = null;
 let nativeProcess = null;
 let nativeLogStream = null;
 let nativeErrorLogStream = null;
@@ -403,9 +408,237 @@ async function stopBackend() {
     await terminateProcessTree(child, { timeoutMs: 3500 }).catch(() => {});
 }
 
+async function restartNativeClient() {
+    if (isQuitting || !applicationOrigin || !writablePaths) throw new Error('当前桌面尚未就绪，不能重启大屏');
+    const prev = nativeProcess;
+    nativeProcess = null;
+    if (prev && !hasProcessExited(prev)) {
+        await terminateProcessTree(prev, { timeoutMs: 3000 }).catch(() => {});
+    }
+    if (!isQuitting) {
+        await startNativeClient(applicationOrigin, writablePaths);
+    }
+}
+
+function desktopAssetsDir() {
+    const packagedAssets = resourcePath('desktop', 'assets');
+    if (isPackaged && fs.existsSync(packagedAssets)) return packagedAssets;
+    return path.join(__dirname, 'assets');
+}
+
+async function showCollectorCenter({ strict = false, view } = {}) {
+    const args = collectorCenterArguments(view);
+    let executable;
+    try {
+        executable = collectorCenterExecutable({ projectRoot: isPackaged ? null : projectRoot });
+    } catch (error) {
+        if (strict) throw error;
+        emitHost({ type: 'show_message', title: '采集运行中心', message: error.message, kind: 'info' });
+        return { opened: false };
+    }
+    return await new Promise((resolve, reject) => {
+        const child = spawn(executable, args, {
+            windowsHide: !!view,
+            stdio: view ? ['ignore', 'pipe', 'ignore'] : 'ignore',
+            detached: true,
+            env: { ...process.env }
+        });
+        if (!view) {
+            child.once('error', err => {
+                if (strict) reject(err);
+                else {
+                    emitHost({ type: 'show_message', title: '采集运行中心', message: err.message, kind: 'error' });
+                    resolve({ opened: false });
+                }
+            });
+            child.once('spawn', () => { child.unref(); resolve({ opened: true }); });
+            return;
+        }
+        let output = '', settled = false;
+        const finish = error => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            child.unref();
+            error ? reject(error) : resolve({ opened: true, view });
+        };
+        const timer = setTimeout(() => {
+            try { child.kill(); } catch {}
+            finish(new Error('运行中心选页超时，请同步界面版本后重试'));
+        }, 12000);
+        child.stdout.on('data', chunk => { if (output.length < 4096) output += chunk.toString().slice(0, 4096 - output.length); });
+        child.once('error', finish);
+        child.once('close', code => finish(code === 0 && output.trim() === `COLLECTOR_CENTER_VIEW:${view}` ? null : new Error('运行中心未确认所选视角，请同步界面版本后重试')));
+    });
+}
+
+async function showDeploymentWindow({ exitOnClose = false } = {}) {
+    if (isQuitting) return;
+    await startDesktopControlServer();
+    const executable = nativeAdminHostExecutable();
+    if (!fs.existsSync(executable)) {
+        emitHost({ type: 'show_message', title: '部署与连接', message: `未找到界面宿主程序：${executable}`, kind: 'error' });
+        return;
+    }
+    const fixedRuntime = path.join(path.dirname(executable), 'WebView2Runtime');
+    const url = `${desktopControlOrigin}/deployment/index.html?token=${encodeURIComponent(deploymentUiToken)}`;
+    const args = [
+        '--standalone-window',
+        '--window-key', 'deployment',
+        '--title', '部署与连接',
+        '--width', '760',
+        '--height', '850',
+        '--url', url,
+        '--user-data', path.join(userDataDir, 'webview2-dialog')
+    ];
+    if (fs.existsSync(fixedRuntime)) args.push('--fixed-runtime', fixedRuntime);
+    const child = spawn(executable, args, {
+        cwd: path.dirname(executable),
+        windowsHide: false,
+        detached: false,
+        env: { ...process.env, HTTP_PROXY: '', HTTPS_PROXY: '', ALL_PROXY: '' },
+        stdio: 'ignore'
+    });
+    deploymentDialogProcess = child;
+    child.once('exit', () => {
+        if (deploymentDialogProcess === child) deploymentDialogProcess = null;
+        if (exitOnClose && !isQuitting) void shutdownAll('deployment_window_closed');
+    });
+    if (!exitOnClose) child.unref();
+}
+
+function readJsonBody(request, maxBytes = 64 * 1024) {
+    return new Promise((resolve, reject) => {
+        let body = '';
+        request.setEncoding('utf8');
+        request.on('data', chunk => {
+            body += chunk;
+            if (body.length > maxBytes) {
+                reject(new Error('请求体过大'));
+                request.destroy();
+            }
+        });
+        request.on('end', () => {
+            try { resolve(body ? JSON.parse(body) : {}); }
+            catch { reject(new Error('请求 JSON 格式无效')); }
+        });
+        request.on('error', reject);
+    });
+}
+
+function handleDeploymentUiRequest(request, response, parsedUrl) {
+    const pathname = parsedUrl.pathname;
+    if (!pathname.startsWith('/deployment/')) return false;
+    if (!isLoopbackAddress(request.socket.remoteAddress)) {
+        response.writeHead(403, { 'content-type': 'application/json; charset=utf-8' });
+        response.end(JSON.stringify({ success: false, error: '拒绝访问' }));
+        return true;
+    }
+    const supplied = parsedUrl.searchParams.get('token') || String(request.headers['x-deployment-token'] || '');
+    if (supplied !== deploymentUiToken) {
+        response.writeHead(403, { 'content-type': 'application/json; charset=utf-8' });
+        response.end(JSON.stringify({ success: false, error: '无效的窗口令牌' }));
+        return true;
+    }
+    if (request.method === 'GET' && pathname === '/deployment/index.html') {
+        const htmlFile = path.join(desktopAssetsDir(), 'deployment.html');
+        let html = fs.readFileSync(htmlFile, 'utf8');
+        html = html.replace(
+            "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'",
+            "default-src 'none'; connect-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'"
+        );
+        const tokenParam = encodeURIComponent(deploymentUiToken);
+        html = html.replace(
+            '<script src="./deployment.js"></script>',
+            `<script src="./bridge.js?token=${tokenParam}"></script>\n  <script src="./deployment.js?token=${tokenParam}"></script>`
+        );
+        response.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+        response.end(html);
+        return true;
+    }
+    if (request.method === 'GET' && pathname === '/deployment/deployment.js') {
+        const jsFile = path.join(desktopAssetsDir(), 'deployment.js');
+        response.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8', 'cache-control': 'no-store' });
+        response.end(fs.readFileSync(jsFile, 'utf8'));
+        return true;
+    }
+    if (request.method === 'GET' && pathname === '/deployment/bridge.js') {
+        const bridge = `'use strict';
+(function () {
+  const token = new URLSearchParams(window.location.search).get('token') || '';
+  const postJson = async (url, payload) => {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-deployment-token': token },
+      body: JSON.stringify(payload || {})
+    });
+    return await res.json();
+  };
+  window.deployment = {
+    load: async () => {
+      const res = await fetch('/deployment/api/load', { headers: { 'x-deployment-token': token } });
+      return await res.json();
+    },
+    probe: value => postJson('/deployment/api/probe', value),
+    save: value => postJson('/deployment/api/save', value)
+  };
+})();
+`;
+        response.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8', 'cache-control': 'no-store' });
+        response.end(bridge);
+        return true;
+    }
+    if (request.method === 'GET' && pathname === '/deployment/api/load') {
+        try {
+            const config = resolveDeployment(userDataDir, { packaged: isPackaged });
+            response.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+            response.end(JSON.stringify({ config }));
+        } catch (error) {
+            response.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+            response.end(JSON.stringify({ config: { mode: 'client', backendOrigin: 'http://127.0.0.1:3001' }, error: error.message }));
+        }
+        return true;
+    }
+    if (request.method === 'POST' && pathname === '/deployment/api/probe') {
+        readJsonBody(request).then(raw => probeCollectorConnection(raw)).then(result => {
+            response.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+            response.end(JSON.stringify(result));
+        }).catch(() => {
+            response.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+            response.end(JSON.stringify({
+                state: 'invalid',
+                checkedAt: Date.now(),
+                transport: '地址格式无效',
+                collection: '未检测',
+                display: null,
+                message: '请填写完整的 http:// 或 https:// 服务地址和端口，不含账号、路径或查询参数。'
+            }));
+        });
+        return true;
+    }
+    if (request.method === 'POST' && pathname === '/deployment/api/save') {
+        readJsonBody(request).then(async raw => {
+            await saveDeployment(deploymentFile(userDataDir), raw);
+            response.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+            response.end(JSON.stringify({ success: true }));
+            setTimeout(() => emitHost({ type: 'relaunch' }), 150);
+        }).catch(error => {
+            response.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+            response.end(JSON.stringify({ success: false, error: error.message }));
+        });
+        return true;
+    }
+    return false;
+}
+
 async function startDesktopControlServer() {
     if (desktopControlServer) return desktopControlOrigin;
     desktopControlToken = crypto.randomBytes(32).toString('hex');
+    deploymentUiToken = crypto.randomBytes(24).toString('hex');
+    const serviceControl = createServiceControl({
+        restart: restartNativeClient,
+        openCenter: options => showCollectorCenter({ strict: true, ...options })
+    });
 
     const restoreDisplayMode = async () => {
         deployment = { mode: 'display' };
@@ -491,7 +724,9 @@ async function startDesktopControlServer() {
     };
 
     desktopControlServer = http.createServer((request, response) => {
-        const pathname = new URL(request.url || '/', 'http://127.0.0.1').pathname;
+        const parsedUrl = new URL(request.url || '/', 'http://127.0.0.1');
+        const pathname = parsedUrl.pathname;
+        if (handleDeploymentUiRequest(request, response, parsedUrl)) return;
         if (request.method === 'GET' && pathname === '/health') {
             response.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
             response.end(JSON.stringify({ success: true, launcher: 'rust' }));
@@ -503,6 +738,7 @@ async function startDesktopControlServer() {
             response.end(JSON.stringify({ success: false, error: '拒绝访问' }));
             return;
         }
+        if (serviceControl(request, response, pathname)) return;
         if (pathname.startsWith('/extension-plugins/')) {
             if (ensureExtensionPluginsController().handleRequest(request, response, pathname)) return;
         }
@@ -637,13 +873,12 @@ function attachHostCommandReader() {
         } else if (msg.type === 'action') {
             if (msg.action === 'show_dashboard') launchNativeAdminHost(false);
             else if (msg.action === 'show_admin') launchNativeAdminHost(true);
+            else if (msg.action === 'open_collector_center') void showCollectorCenter();
+            else if (msg.action === 'open_deployment') void showDeploymentWindow();
             else if (msg.action === 'open_logs') emitHost({ type: 'open_path', path: writablePaths?.logsDir || path.join(userDataDir, 'logs') });
             else if (msg.action === 'retry_startup') void bootstrapApplication();
             else if (msg.action === 'restart_unity' && applicationOrigin && writablePaths) {
-                const prev = nativeProcess;
-                nativeProcess = null;
-                void Promise.resolve(prev && !hasProcessExited(prev) ? terminateProcessTree(prev, { timeoutMs: 3000 }) : null)
-                    .finally(() => { if (!isQuitting) void startNativeClient(applicationOrigin, writablePaths); });
+                void restartNativeClient().catch(() => {});
             }
         }
     });
@@ -652,6 +887,16 @@ function attachHostCommandReader() {
 
 async function bootstrapApplication() {
     try {
+        if (process.argv.includes('--collector-center')) {
+            await showCollectorCenter();
+            await shutdownAll('collector_center_shortcut');
+            return;
+        }
+        if (process.argv.includes('--configure-deployment')) {
+            emitHost({ type: 'ready', origin: '' });
+            await showDeploymentWindow({ exitOnClose: true });
+            return;
+        }
         emitProgress('init', 12, '正在准备运行环境', '读取本机部署配置与插件状态');
         const loadedDeployment = resolveDeployment(userDataDir, { packaged: isPackaged });
         const startupPolicy = resolveCollectorStartupPolicy(loadedDeployment, { packaged: isPackaged, platform: process.platform });

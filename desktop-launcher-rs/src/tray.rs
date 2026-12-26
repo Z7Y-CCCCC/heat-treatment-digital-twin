@@ -18,9 +18,8 @@ use crate::win32_util::{copy_wide_fixed, to_wide_null, APP_TITLE};
 
 pub const WM_APP_TRAY: u32 = 0x8000 + 101;
 pub const CMD_SHOW_DASHBOARD: usize = 1001;
-pub const CMD_SHOW_ADMIN: usize = 1002;
-pub const CMD_RESTART_UNITY: usize = 1003;
-pub const CMD_OPEN_LOGS: usize = 1004;
+pub const CMD_COLLECTOR_CENTER: usize = 1002;
+pub const CMD_DEPLOYMENT: usize = 1003;
 pub const CMD_QUIT: usize = 1099;
 
 pub struct TrayIcon {
@@ -93,13 +92,11 @@ impl TrayIcon {
                 let wide = to_wide_null(label);
                 AppendMenuW(menu, MF_STRING, id, wide.as_ptr());
             };
-            append(CMD_SHOW_DASHBOARD, "显示实时大屏");
-            append(CMD_SHOW_ADMIN, "打开后台管理");
+            append(CMD_SHOW_DASHBOARD, "打开软件");
+            append(CMD_COLLECTOR_CENTER, "采集运行中心…");
+            append(CMD_DEPLOYMENT, "部署与连接…");
             AppendMenuW(menu, MF_SEPARATOR, 0, null());
-            append(CMD_RESTART_UNITY, "重启 3D 大屏");
-            append(CMD_OPEN_LOGS, "打开运行日志目录");
-            AppendMenuW(menu, MF_SEPARATOR, 0, null());
-            append(CMD_QUIT, "安全退出");
+            append(CMD_QUIT, "退出");
 
             let mut pt = POINT { x: 0, y: 0 };
             GetCursorPos(&mut pt);
