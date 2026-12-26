@@ -47,6 +47,7 @@ namespace HeatTreatment.DigitalTwin.Runtime
         private readonly Dictionary<string, DeviceStatusVisual> _visuals = new Dictionary<string, DeviceStatusVisual>();
         private readonly Dictionary<string, MobileDeviceMotion> _motions = new Dictionary<string, MobileDeviceMotion>();
         private readonly RealtimeDeviceFrameCache _latestDeviceFrames = new RealtimeDeviceFrameCache();
+        private readonly CollectorPointDisplay.FrameOrder _frameOrder = new CollectorPointDisplay.FrameOrder();
         private readonly MotionInputFrameCache _latestMotionInputs = new MotionInputFrameCache();
         private RealtimeTransferCoordinator _transferCoordinator;
         private readonly Dictionary<string, JObject> _endpointDisplayStates = new Dictionary<string, JObject>();
@@ -71,6 +72,7 @@ namespace HeatTreatment.DigitalTwin.Runtime
         private FactoryDashboardController _dashboard;
         private NativeWindowMenu _windowMenu;
         private FactoryConfigDto _config;
+        private string _activeSourceMode = string.Empty;
         private CancellationTokenSource _lifetime;
         private CancellationTokenSource _reload;
         private int _configurationReloadVersion;
@@ -911,14 +913,17 @@ namespace HeatTreatment.DigitalTwin.Runtime
             cancellationToken.ThrowIfCancellationRequested();
             _diagnostics.UpdateLoading(0.18f, "正在构建设备层级");
             SetInspectionSceneIsolation(false);
-            if (!string.Equals(_config?.FactoryId, config.FactoryId, StringComparison.Ordinal))
+            if (!string.Equals(_config?.FactoryId, config.FactoryId, StringComparison.Ordinal)
+                || !string.Equals(_activeSourceMode, ResolveActiveSourceMode(config.Settings), StringComparison.Ordinal))
             {
+                _frameOrder.Clear(!string.Equals(_config?.FactoryId, config.FactoryId, StringComparison.Ordinal));
                 _latestDeviceFrames.Clear();
                 _latestMotionInputs.Clear();
                 _endpointDisplayStates.Clear();
             }
             DestroyCurrentFactory();
             _config = config;
+            _activeSourceMode = ResolveActiveSourceMode(config?.Settings);
             ApplyLoadingTheme(config.Settings);
             var root = new GameObject("RuntimeFactory");
             root.transform.SetParent(transform, false);
@@ -1122,8 +1127,12 @@ namespace HeatTreatment.DigitalTwin.Runtime
                     if (!(token is JObject deviceData)) continue;
                     var deviceFactory = deviceData.Value<string>("factoryId") ?? deviceData.Value<string>("factory_id");
                     if (!string.IsNullOrWhiteSpace(deviceFactory) && !string.Equals(deviceFactory, _config?.FactoryId, StringComparison.Ordinal)) continue;
+                    var frameSourceMode = deviceData.Value<string>("sourceMode");
+                    if (!string.IsNullOrWhiteSpace(_activeSourceMode)
+                        && !string.IsNullOrWhiteSpace(frameSourceMode)
+                        && !string.Equals(frameSourceMode, _activeSourceMode, StringComparison.Ordinal)) continue;
                     var id = deviceData.Value<string>("furnace_id");
-                    if (string.IsNullOrWhiteSpace(id)) continue;
+                    if (string.IsNullOrWhiteSpace(id) || !_frameOrder.Accept(id, deviceData)) continue;
                     using (RuntimeWorkMetrics.Measure(RuntimeWorkMetrics.Section.MotionInputCache)) _latestMotionInputs.Remember(id, deviceData);
                     if (deviceData.Value<bool?>("motionInputOnly") == true)
                     {
@@ -2054,6 +2063,20 @@ namespace HeatTreatment.DigitalTwin.Runtime
                     : property.Value.ToString();
             }
             if (_config != null) _config.Settings = merged;
+            var nextSourceMode = ResolveActiveSourceMode(merged);
+            if (changedSettings.Property("data_mode") != null && !string.Equals(nextSourceMode, _activeSourceMode, StringComparison.Ordinal))
+            {
+                _activeSourceMode = nextSourceMode;
+                _frameOrder.Clear(false);
+                _latestDeviceFrames.Clear();
+                _latestMotionInputs.Clear();
+                _dashboard?.ClearRealtimeFrames();
+                foreach (var driver in _drivers.Values)
+                { driver?.SuspendInputs(); driver?.GetComponent<DeviceAnimationDriver>()?.SuspendInputs(); }
+                foreach (var visual in _visuals.Values) visual?.ResetState();
+                foreach (var motion in _motions.Values) motion?.SuspendInputs();
+                _transferCoordinator?.SuspendInputs();
+            }
             ApplyLoadingTheme(merged);
             _dashboard?.ApplySettings(merged);
             _environment?.ApplySettings(merged);
@@ -2061,6 +2084,16 @@ namespace HeatTreatment.DigitalTwin.Runtime
             if (changedSettings.Property("native_quality_profile") != null) ApplyBackendQuality(merged);
             if (_diagnostics != null) _diagnostics.Activity = "Dashboard configuration updated live";
             Debug.Log("[FactoryRuntime] Dashboard configuration updated live");
+        }
+
+        private static string ResolveActiveSourceMode(IReadOnlyDictionary<string, string> settings)
+        {
+            if (settings != null && settings.TryGetValue("data_mode", out var mode)
+                && (mode == "simulation" || mode == "integrated_plc" || mode == "external"))
+            {
+                return mode;
+            }
+            return string.Empty;
         }
 
         private void ApplyLoadingTheme(Dictionary<string, string> settings)
@@ -2125,6 +2158,7 @@ namespace HeatTreatment.DigitalTwin.Runtime
             {
                 foreach (var driver in _drivers.Values)
                 { driver?.SuspendInputs(); driver?.GetComponent<DeviceAnimationDriver>()?.SuspendInputs(); }
+                foreach (var visual in _visuals.Values) visual?.ResetState();
                 foreach (var motion in _motions.Values) motion?.SuspendInputs();
                 _transferCoordinator?.SuspendInputs();
             }
@@ -2279,6 +2313,7 @@ namespace HeatTreatment.DigitalTwin.Runtime
 
     public sealed class DeviceStatusVisual : MonoBehaviour
     {
+        private double _staleAt = double.PositiveInfinity, _offlineAt = double.PositiveInfinity;
         private Renderer _renderer;
         private Material _material;
         private Color _lastColor = Color.clear;
@@ -2308,6 +2343,7 @@ namespace HeatTreatment.DigitalTwin.Runtime
 
         private void ClearBeacon()
         {
+            _staleAt = _offlineAt = double.PositiveInfinity;
             if (_renderer != null)
             {
                 _renderer.gameObject.SetActive(false);
@@ -2324,14 +2360,47 @@ namespace HeatTreatment.DigitalTwin.Runtime
             _lastColor = Color.clear;
         }
 
+        public void ResetState()
+        {
+            _staleAt = _offlineAt = double.PositiveInfinity;
+            SetColor(new Color(0.28f, 0.32f, 0.35f));
+        }
+
+        private void Update()
+        {
+            if (_renderer == null) return;
+            var now = Time.realtimeSinceStartupAsDouble;
+            if (now > _offlineAt)
+            {
+                _staleAt = _offlineAt = double.PositiveInfinity;
+                SetColor(new Color(0.95f, 0.18f, 0.13f));
+            }
+            else if (now > _staleAt)
+            {
+                _staleAt = double.PositiveInfinity;
+                SetColor(new Color(1f, 0.52f, 0.12f));
+            }
+        }
+
         public void ApplyRealtime(JObject data)
         {
+            if (_renderer == null || data == null) return;
+            var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            var communication = CollectorPointDisplay.Online(data, now, now);
+            var received = Time.realtimeSinceStartupAsDouble - Math.Max(0, data.Value<double?>("cachedAgeMs") ?? 0) / 1000d;
+            var window = CollectorPointDisplay.MinFrameValidityMs(data) / 1000d;
+            _staleAt = received + window;
+            _offlineAt = received + 2 * window;
             var quality = TokenString(data?["status"]?["quality"])
                 ?? TokenString(data?["quality"]?["overall"])
                 ?? TokenString(data?["quality"]);
-            var alarm = ToBool(data?["status"]?["alarm"]);
-            var running = ToBool(data?["status"]?["running"]);
-            if (string.Equals(quality, "bad", StringComparison.OrdinalIgnoreCase)) SetColor(new Color(0.95f, 0.18f, 0.13f));
+            var alarm = CollectorPointDisplay.HasActiveAlarm(data, null, now, now);
+            var running = CollectorPointDisplay.IsRunning(data, now, now);
+            if (communication == false || string.Equals(quality, "bad", StringComparison.OrdinalIgnoreCase))
+            {
+                _staleAt = _offlineAt = double.PositiveInfinity;
+                SetColor(new Color(0.95f, 0.18f, 0.13f));
+            }
             else if (string.Equals(quality, "stale", StringComparison.OrdinalIgnoreCase)) SetColor(new Color(1f, 0.52f, 0.12f));
             else if (alarm) SetColor(new Color(1f, 0.06f, 0.035f));
             else if (running) SetColor(new Color(0.04f, 1f, 0.48f));

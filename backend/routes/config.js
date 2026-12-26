@@ -9,7 +9,8 @@ const {
     loadPublishedDocument,
     runtimePlatformPayload
 } = require('../services/dashboardDocuments');
-const { normalizeProtocol, sanitizePlcOptions } = require('../services/plcProtocolConfig');
+const { factoryDevices, factoryPoints, publicDevice } = require('../services/factoryRead');
+const { pointConfigVersion } = require('../services/pointReadQuality');
 const { getHeatTreatmentTemplatePacks } = require('../services/heatTreatmentTemplates');
 
 const LEGACY_WEB_SETTING_KEYS = new Set([
@@ -32,7 +33,7 @@ function safeJsonParse(value, fallback) {
 }
 
 function isAuxiliaryDevice(device) {
-    const config = safeJsonParse(device?.instance_config, {});
+    const config = safeJsonParse(device?.instance_config, {}) || {};
     return device?.model_type === 'transfer_cart'
         || config.role === 'transfer_cart'
         || config.role === 'auxiliary'
@@ -62,29 +63,19 @@ router.get('/', async (req, res) => {
         }
 
         const workshops = await db.all('SELECT * FROM workshops WHERE factory_id = ? ORDER BY sort_order ASC', [req.factoryId]);
-        const workshopIds = new Set(workshops.map(row => String(row.id)));
         const lines = await db.all(`SELECT l.* FROM \`lines\` l JOIN workshops w ON w.id = l.workshop_id
             WHERE w.factory_id = ? ORDER BY l.sort_order ASC`, [req.factoryId]);
-        const lineIds = new Set(lines.map(row => String(row.id)));
-        const allDevices = (await db.all('SELECT * FROM devices ORDER BY line_id, sort_order ASC')).filter(device => {
-            if (lineIds.has(String(device.line_id || ''))) return true;
-            if (!isAuxiliaryDevice(device)) return false;
-            const config = safeJsonParse(device.instance_config, {});
-            return workshopIds.has(String(config.workshop_id || config.workshopId || ''));
-        }).map(device => ({
-            ...device,
-            plc_protocol: normalizeProtocol(device.plc_protocol || 'S7'),
-            plc_options: sanitizePlcOptions(device.plc_protocol || 'S7', device.plc_options)
-        }));
-        const deviceIds = allDevices.map(device => String(device.id));
-        const allPoints = deviceIds.length
-            ? await db.all(`SELECT * FROM data_points WHERE device_id IN (${deviceIds.map(() => '?').join(',')}) ORDER BY device_id`, deviceIds)
-            : [];
+        const allDevices = (await factoryDevices(db, req.factoryId))
+            .filter(d => d.line_id || isAuxiliaryDevice(d)).map(publicDevice);
+        const allPoints = await factoryPoints(db, allDevices);
 
-        const pointsByDevice = {};
+        const pointsByDevice = Object.create(null);
         allPoints.forEach(p => {
             if (!pointsByDevice[p.device_id]) pointsByDevice[p.device_id] = [];
-            pointsByDevice[p.device_id].push(p);
+            pointsByDevice[p.device_id].push({
+                ...p,
+                config_version: pointConfigVersion(p)
+            });
         });
 
         const normalizedLines = lines.map(line => {
@@ -109,13 +100,12 @@ router.get('/', async (req, res) => {
             const devices = allDevices
                 .filter(d => {
                     if (!isAuxiliaryDevice(d)) return false;
-                    const config = safeJsonParse(d.instance_config, {});
+                    const config = safeJsonParse(d.instance_config, {}) || {};
                     if (pendingLineIds.has(String(d.line_id || ''))
                         || pendingLineIds.has(String(config.laneLineId || ''))
                         || pendingLineIds.has(String(config.railLineId || ''))) return false;
-                    return config.workshop_id === ws.id
-                        || config.workshopId === ws.id
-                        || (d.line_id && wsLineIds.has(d.line_id));
+                    const associatedLineId = d.line_id || config.railLineId || config.laneLineId || '';
+                    return associatedLineId ? wsLineIds.has(associatedLineId) : (config.workshop_id || config.workshopId) === ws.id;
                 })
                 .map(d => ({
                     ...d,

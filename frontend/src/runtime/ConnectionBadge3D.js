@@ -1,3 +1,4 @@
+import { retainResources } from './sceneResources.js';
 import * as THREE from 'three';
 
 const BADGE_COLORS = {
@@ -113,7 +114,7 @@ export function ensureConnectionBadge3D(root, options = {}) {
     const mesh = createBadgeMesh('bad', box);
     if (root.userData?.mirrorX) mesh.scale.x = -1;
     root.add(mesh);
-    const badge = { mesh, quality: 'bad' };
+    const badge = { mesh, quality: 'bad', releaseMap: retainResources([mesh.material.map]) };
     root.userData.connectionBadge3D = badge;
     return badge;
 }
@@ -126,8 +127,23 @@ export function setConnectionBadge3D(root, quality, options = {}) {
     const visible = nextQuality === 'bad' || nextQuality === 'stale';
     badge.mesh.visible = visible;
     if (badge.quality !== nextQuality && badge.mesh.material) {
-        badge.mesh.material.map = getBadgeTexture(nextQuality);
+        const map = getBadgeTexture(nextQuality);
+        if (map !== badge.mesh.material.map) {
+            badge.releaseMap();
+            badge.mesh.material.map = map;
+            badge.releaseMap = retainResources([map]);
+        }
         badge.mesh.material.needsUpdate = true;
         badge.quality = nextQuality;
     }
+}
+
+export function disposeConnectionBadge3D(root) {
+    const badge = root.userData?.connectionBadge3D;
+    if (!badge) return;
+    delete root.userData.connectionBadge3D;
+    badge.mesh.removeFromParent();
+    badge.releaseMap();
+    badge.mesh.geometry.dispose();
+    badge.mesh.material.dispose();
 }

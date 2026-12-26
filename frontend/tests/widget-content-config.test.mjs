@@ -27,7 +27,7 @@ const rendererDescriptor = parse(rendererSource).descriptor
 const chartModule = `data:text/javascript,${encodeURIComponent('export function init(){return{setOption(){},resize(){},dispose(){}}}')}`
 const code = compileScript(rendererDescriptor, { id: 'content-config-runtime', inlineTemplate: true }).content
   .replace(/from (['"])([^'"]+)\1/g, (_match, _quote, name) => `from ${JSON.stringify(name.endsWith('.vue')
-    ? 'data:text/javascript,export default {}' : name === 'echarts' ? chartModule : name.startsWith('.') ? new URL(name, rendererUrl).href : import.meta.resolve(name))}`)
+    ? 'data:text/javascript,export default {}' : name === './dashboardEcharts.js' ? chartModule : name.startsWith('.') ? new URL(name, rendererUrl).href : import.meta.resolve(name))}`)
 const { default: WidgetRenderer } = await import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`)
 const overlaySource = await readFile(new URL('../src/views/DashboardOverlay.vue', import.meta.url), 'utf8')
 

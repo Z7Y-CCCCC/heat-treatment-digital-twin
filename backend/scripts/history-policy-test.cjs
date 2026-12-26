@@ -7,7 +7,7 @@ const directory = createRunDirectory('history-policy'), data = path.join(directo
 Object.assign(process.env, { APP_DATA_DIR: data, DB_TYPE: 'sqlite', SQLITE_FILE: path.join(data,'factory.db'),
     UPLOADS_DIR: path.join(directory,'uploads'), LICENSE_ENFORCE:'false', INSTALL_CONTENT_POLICY:'empty-v1', ADMIN_API_TOKEN:'', MCP_API_TOKEN:'' });
 for (const key of ['MYSQL_HOST','MYSQL_USER','MYSQL_PASSWORD','MYSQL_DATABASE','DB_HOST','DB_USER','DB_PASSWORD','DB_NAME']) delete process.env[key];
-const { DEFAULT_POLICY, KEY, normalizePolicy, normalizePointPolicy, sampleRetention, selectSamples, readPolicy, DAY_MS } = require('../services/historyPolicy');
+const { DEFAULT_POLICY, KEY, normalizePolicy, normalizePointPolicy, sampleRetention, readPolicy, DAY_MS } = require('../services/historyPolicy');
 const { getDb, closeDb } = require('../db/database');
 const { observedSamples, trendHistory, rawHistory } = require('../services/pointHistory');
 const { AlarmOutbox, snapshotAlarmOutbox, verifyAlarmOutboxSnapshot } = require('../services/alarmOutbox');
@@ -29,8 +29,15 @@ let server, engine, journal;
     assert.deepEqual(sampleRetention(off, {mode:'finite',days:3}, now), {record:true,retentionUntil:now+3*DAY_MS});
     assert.equal(sampleRetention(normalizePolicy({recentHours:72}), {mode:'finite',days:1}, now).retentionUntil, now+3*DAY_MS);
     assert.deepEqual(sampleRetention(off, {mode:'permanent',days:30}, now), {record:true,retentionUntil:null});
-    const scopeSample = {pointId:'1',deviceId:'a',sampledAt:now};
-    assert.equal(selectSamples([scopeSample], off, new Map([['1',{deviceId:'b',mode:'permanent',days:30}]] )).length, 0, 'another device cannot enable permanent history');
+    const fixture = { furnace_id:'a', timestamp:now, pointMeta:{'analog.x':{id:'1',timestamp:now}},
+        quality:{analog:{x:'good'}}, analog:{ get x() { throw Error('disabled history read the value'); } } };
+    const collect = (policy, point) => observedSamples('test',[fixture],'integrated_plc',policy,new Map([['1',point]]));
+    assert.equal(collect(off,{deviceId:'b',mode:'permanent',days:30}).length, 0, 'another device cannot enable permanent history');
+    assert.deepEqual(collect(recent,{deviceId:'a',mode:'off'}), []);
+    fixture.analog = {x:42};
+    const raw = observedSamples('test',[fixture],'integrated_plc')[0];
+    assert.deepEqual(collect(off,{deviceId:'a',mode:'permanent'}), [{...raw,retentionUntil:null}]);
+    assert.deepEqual(collect(off,{deviceId:'a',mode:'finite',days:3}), [{...raw,retentionUntil:now+3*DAY_MS}]);
 
     const db = await getDb();
     for (const f of ['a','b']) {
@@ -130,6 +137,9 @@ let server, engine, journal;
     engine.historyPolicy=normalizePolicy({metricDays:2});engine.lastMetricSnapshotAt=0;
     await engine._writeMetrics([device(now)]);
     const metric=await db.get('SELECT * FROM metric_snapshots');assert.ok(metric.retention_until>=now+2*DAY_MS);
+    for (const field of ['current_output','daily_target','overall_oee','energy_consumption'])
+        assert.equal(metric[field],null,field+' must remain unknown without an approved source');
+    assert.equal(metric.total_devices,1);
     engine.historyPolicy=normalizePolicy({recentEnabled:false,metricMode:'permanent'});
     engine.pointHistoryPolicies.set(ids[0],{deviceId:'device-a',mode:'permanent',days:30});
     engine._publishRealtimeData([device(now+1000)]);await engine.historyWritePending;

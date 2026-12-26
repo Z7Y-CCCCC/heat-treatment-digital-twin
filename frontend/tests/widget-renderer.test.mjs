@@ -9,7 +9,7 @@ import { createTooltipContext } from '../src/runtime/tooltipContext.js'
 import { WidgetClockKey, WidgetPlaybackKey, createWidgetPlaybackController } from '../src/runtime/widgetPlayback.js'
 
 const charts = []
-mock.module('echarts', { namedExports: { init: element => {
+mock.module('../src/runtime/dashboardEcharts.js', { namedExports: { init: element => {
     const chart = {
         element, options: [], disposed: false, resizeCount: 0,
         setOption(...args) { this.options.push(args) },
@@ -761,6 +761,30 @@ test('business cards render their own selected-device response rather than the s
  assert.match(textContent(view.root),/B/);assert.doesNotMatch(textContent(view.root),/BATCH_A|GLOBAL_NOT_SELECTED/);
 })
 
+
+test('a streaming point does not restart history reads or retain the prior source curve', async t => {
+    const view = fixture(t), time = Date.now(), reads = []
+    window.fetch = async (url, { signal }) => {
+        reads.push({url, signal})
+        return {ok:true,json:async()=>({factoryId:'F',deviceId:'d1',pointId:'p1',rows:[],
+            sourceMode:new URL(url,'http://localhost').searchParams.get('source_mode')})}
+    }
+    const widget = { id:'stable',type:'hud_chart_dock',content:{chartType:'line',historyLength:16},
+        data:{mode:'plc',deviceScope:'fixed',deviceId:'d1',pointId:'p1',pointKey:'analog.temp',requireConfiguredPoint:true} }
+    const render = (n,sourceMode) => view.render({widget,runtimeContext:{factoryId:'F'},deviceCatalog:[{id:'d1'}],
+        playbackNow:time+n*1000,pointValues:{p1:{id:'p1',device_id:'d1',category:'analog',value_role:'temp',
+            quality:'good',value:n,lastReadAt:time+n*1000,sourceMode}}})
+    for (let n=1;n<=100;n++) await render(n,'simulation')
+    assert.equal(reads.length,1)
+    assert.equal(charts.length,1)
+    const values = () => charts[0].options.at(-1)[0].series[0].data
+    assert.ok(values().length<=16)
+    assert.equal(values().at(-1),100)
+    await render(101,'integrated_plc')
+    assert.equal(reads.length,2)
+    assert.match(reads[1].url,/source_mode=integrated_plc/)
+    assert.deepEqual(values(),[101])
+})
 
 test('configured point charts sample fresh source timestamps, never simulator fields, and keep per-device histories separate',async t=>{
  const view=fixture(t),time=Date.now(),widget={id:'real_temp',type:'hud_chart_dock',title:'温度趋势',content:{chartType:'smoothLine',showAxis:true},data:{mode:'plc',deviceScope:'fixed',deviceId:'d1',pointId:'p1',pointKey:'analog.actual_temp',path:'analog.actual_temp',unit:'°C',requireConfiguredPoint:true,refreshMs:1000}}

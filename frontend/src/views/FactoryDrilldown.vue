@@ -376,7 +376,7 @@ onMounted(()=>{
   window.chrome?.webview?.addEventListener('message',onHostMessage)
   void load()
 })
-onUnmounted(()=>{factoryVoice.dispose();window.removeEventListener('pointerdown',unlockFactoryVoice);window.removeEventListener('keydown',handleSiteEscape,true);disposed=true;entrySequence++;entryRequest?.abort();configRequestId++;configRequest?.abort();clearInterval(configTimer);clearTimeout(refreshTimer);cancelAnimationFrame(frame);navigator.dispose();data.dispose();observer?.disconnect();controls?.removeEventListener('change',onControlsChange);controls?.dispose();disposeRoot();sharedMaterials.forEach(item=>item.dispose());wallTexture.dispose();roofTexture.dispose();renderer?.dispose();window.chrome?.webview?.removeEventListener('message',onHostMessage);window.chrome?.webview?.postMessage({type:'overlay_regions',viewport:{width:innerWidth,height:innerHeight},regions:[]})})
+onUnmounted(()=>{factoryVoice.dispose();window.removeEventListener('pointerdown',unlockFactoryVoice);window.removeEventListener('keydown',handleSiteEscape,true);disposed=true;entrySequence++;entryRequest?.abort();configRequestId++;configRequest?.abort();clearInterval(configTimer);clearTimeout(refreshTimer);cancelAnimationFrame(frame);navigator.dispose();data.dispose();observer?.disconnect();controls?.removeEventListener('change',onControlsChange);controls?.dispose();disposeRoot();sharedMaterials.forEach(item=>item.dispose());wallTexture.dispose();roofTexture.dispose();renderer?.dispose();renderer?.forceContextLoss?.();window.chrome?.webview?.removeEventListener('message',onHostMessage);window.chrome?.webview?.postMessage({type:'overlay_regions',viewport:{width:innerWidth,height:innerHeight},regions:[]})})
 </script>
 
 <template>

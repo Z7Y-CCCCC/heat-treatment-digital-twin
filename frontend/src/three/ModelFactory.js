@@ -1,3 +1,5 @@
+import { disposeSceneObject, retainSceneResources } from '../runtime/sceneResources.js';
+import { disposeConnectionBadge3D } from '../runtime/ConnectionBadge3D.js';
 import * as THREE from 'three';
 import { CSS2DObject } from 'three/examples/jsm/renderers/CSS2DRenderer.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
@@ -10,6 +12,7 @@ import { bindingSampleUsable, setMotionTarget, advanceMotion } from './bindingMo
 
 const loader = new GLTFLoader();
 const modelCache = new Map();
+const pendingModels = new Map();
 const MAX_CACHED_MODELS = 32;
 
 export function resolveBackendAssetUrl(filePath) {
@@ -27,29 +30,22 @@ export function loadGltf(url) {
         modelCache.set(url, cached);
         return cached;
     }
+    // Only completed models compete for LRU slots. A burst of distinct
+    // loads must not evict a request another device is still waiting for.
+    if (pendingModels.has(url)) return pendingModels.get(url);
     const promise = new Promise((resolve, reject) => {
-        loader.load(url, (gltf) => {
-            restoreGltfNodeNames(gltf);
-            const root = gltf.scene || gltf.scenes?.[0];
-            if (!root) {
-                reject(new Error('模型文件中没有可用场景'));
-                return;
-            }
-            normalizeModelRoot(root);
-            resolve(root);
-        }, undefined, reject);
-    }).catch(error => {
-        // A failed download must be retryable when the backend returns.
-        // An evicted attempt cannot delete a newer request for the same URL.
-        if (modelCache.get(url) === promise) modelCache.delete(url);
-        throw error;
-    });
-    modelCache.set(url, promise);
-    while (modelCache.size > MAX_CACHED_MODELS) {
-        // Active clones share the template's geometry and textures. Drop
-        // only this cache reference; their owning scenes still dispose them.
-        modelCache.delete(modelCache.keys().next().value);
-    }
+        loader.load(url, resolve, undefined, reject);
+    }).then(gltf => {
+        restoreGltfNodeNames(gltf);
+        const root = gltf.scene || gltf.scenes?.[0];
+        if (!root) throw new Error('模型文件中没有可用场景');
+        normalizeModelRoot(root);
+        modelCache.set(url, promise);
+        // Live clones can still use the evicted template's resources.
+        if (modelCache.size > MAX_CACHED_MODELS) modelCache.delete(modelCache.keys().next().value);
+        return root;
+    }).finally(() => pendingModels.delete(url));
+    pendingModels.set(url, promise);
     return promise;
 }
 
@@ -431,15 +427,16 @@ class ImportedDeviceModel extends THREE.Group {
         });
     }
 
+    retainRenderResources() {
+        this.releaseResources ??= retainSceneResources(this);
+    }
+
     dispose() {
-        this.traverse((child) => {
-            if (child.geometry) child.geometry.dispose();
-            if (Array.isArray(child.material)) {
-                child.material.forEach((mat) => mat.dispose());
-            } else if (child.material) {
-                child.material.dispose();
-            }
-        });
+        if (this.disposed) return;
+        this.disposed = true;
+        disposeConnectionBadge3D(this);
+        if (this.releaseResources) this.releaseResources();
+        else disposeSceneObject(this);
     }
 }
 

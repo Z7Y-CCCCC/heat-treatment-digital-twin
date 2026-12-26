@@ -12,7 +12,7 @@ export function formatPointValue(point) {
 }
 
 export function formatQualityLabel(quality) {
-    const labels = { good: '正常', stale: '过期', bad: '异常' }
+    const labels = { good: '正常', stale: '过期', bad: '异常', unknown: '未知' }
     return labels[quality] || quality || '-'
 }
 

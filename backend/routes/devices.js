@@ -5,8 +5,6 @@ const { getDb, getDbStatus } = require('../db/database');
 const { loadDeviceInspection, publicInspection, patchDeviceInspectionLayout,
     saveDeviceInspectionLayout, canonicalJson, exactJsonEquals } = require('../services/deviceInspection');
 const { getBuiltinModels } = require('../services/builtinModels');
-const { TRANSFORM_FIELDS, LAYOUT_CONFIG_FIELDS } = require('../../shared/deviceAuthoring.mjs');
-const { normalizeDeviceGround } = require('../../shared/industrialGround.mjs');
 const { loadDeviceAnimations, validateDeviceAnimations, publicDeviceAnimations } = require('../services/deviceAnimations');
 const { assertMotionPositionOwnership } = require('../services/motionPositionOwnership');
 const { validateMovementConfig, validateMovementSources } = require('../services/movementConfig');
@@ -161,8 +159,7 @@ const {
     defaultPortForProtocol,
     getProtocolDefinition,
     normalizePlcOptions,
-    normalizeProtocol,
-    sanitizePlcOptions
+    normalizeProtocol
 } = require('../services/plcProtocolConfig');
 const {
     assertDeletionConfirmation,
@@ -196,16 +193,7 @@ function parseJson(value) {
     }
 }
 
-async function deviceBelongsToFactory(db, device, factoryId) {
-    if (!device) return false;
-    if (device.line_id) {
-        return Boolean(await db.get(`SELECT 1 FROM \`lines\` l JOIN workshops w ON w.id = l.workshop_id
-            WHERE l.id = ? AND w.factory_id = ?`, [device.line_id, factoryId]));
-    }
-    const config = parseJson(device.instance_config);
-    const workshopId = config.workshop_id || config.workshopId;
-    return Boolean(workshopId && await db.get('SELECT 1 FROM workshops WHERE id = ? AND factory_id = ?', [workshopId, factoryId]));
-}
+const { factoryDevices, deviceBelongsToFactory, publicDevice } = require('../services/factoryRead');
 
 async function lineBelongsToFactory(db, lineId, factoryId) {
     return !lineId || Boolean(await db.get(`SELECT 1 FROM \`lines\` l JOIN workshops w ON w.id = l.workshop_id
@@ -231,15 +219,7 @@ function normalizePlcOptionsValue(protocol, value, existingValue = {}) {
     return JSON.stringify(normalizePlcOptions(protocol, value, existingValue));
 }
 
-function publicDevice(device) {
-    if (!device) return device;
-    const protocol = normalizeProtocol(device.plc_protocol || 'S7');
-    return {
-        ...device,
-        plc_protocol: protocol,
-        plc_options: sanitizePlcOptions(protocol, device.plc_options)
-    };
-}
+
 
 function isAuxiliaryDevice(modelType, instanceConfig) {
     const config = parseJson(instanceConfig);
@@ -267,13 +247,7 @@ router.get('/', async (req, res) => {
     try {
         const db = await getDb();
         const { line_id } = req.query;
-        if (line_id && !await lineBelongsToFactory(db, line_id, req.factoryId)) return res.json([]);
-        const rows = await db.all('SELECT * FROM devices ORDER BY line_id, sort_order ASC');
-        const owned = [];
-        for (const device of rows) {
-            if (line_id && String(device.line_id || '') !== String(line_id)) continue;
-            if (await deviceBelongsToFactory(db, device, req.factoryId)) owned.push(device);
-        }
+        const owned = await factoryDevices(db, req.factoryId, { lineId: line_id });
         res.json(owned.map(publicDevice));
     } catch (e) {
         res.status(500).json({ error: e.message });

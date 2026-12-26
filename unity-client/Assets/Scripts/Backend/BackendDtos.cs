@@ -117,6 +117,10 @@ namespace HeatTreatment.DigitalTwin.Backend
         [JsonProperty("point_kind")] public string PointKind { get; set; }
         [JsonProperty("alarm_text")] public string AlarmText { get; set; }
         [JsonProperty("alarm_level")] public string AlarmLevel { get; set; }
+        [JsonProperty("alarm_condition")] public string AlarmCondition { get; set; }
+        [JsonProperty("alarm_record_role")] public string AlarmRecordRole { get; set; }
+        [JsonProperty("sample_interval_ms")] public int? SampleIntervalMs { get; set; }
+        [JsonProperty("config_version")] public string ConfigVersion { get; set; }
     }
 
     public sealed class ModelAssetDto

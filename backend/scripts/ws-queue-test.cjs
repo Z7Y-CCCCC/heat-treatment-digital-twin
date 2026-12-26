@@ -28,6 +28,32 @@ async function main() {
     assert.equal(serializations, 1, 'Healthy peers must share one serialized broadcast');
     for (const peer of sharedHub.clients) assert.deepEqual(peer.sent[0].payload, { version: 1 });
     sharedHub.close();
+    const multicast = new WsServer();
+    const [a, b, c] = [new HeldSocket(), new HeldSocket(), new HeldSocket()];
+    for (const peer of [a,b,c]) {
+        multicast.clients.add(peer);
+        multicast.send(peer, {type:'welcome'});
+    }
+    multicast.broadcastDeviceData([device('a', {x:1})]);
+    multicast.send(c, {type:'configuration_changed'});
+    multicast.broadcastDeviceData([device('a', {y:2})]);
+    const tail = peer => multicast.outbound.get(peer).queue.at(-1);
+    assert.equal(tail(a), tail(b), 'identical blocked peers share a merged entry');
+    assert.deepEqual(tail(c).message.payload.devices[0].analog, {y:2});
+    a.flush();
+    multicast.broadcastDeviceData([device('a', {z:3})]);
+    assert.deepEqual(tail(a).message.payload.devices[0].analog, {z:3});
+    assert.deepEqual(tail(b).message.payload.devices[0].analog, {x:1,y:2,z:3});
+    assert.deepEqual(tail(c).message.payload.devices[0].analog, {y:2,z:3});
+    multicast.broadcastDeviceData([device('a', {}, {z:'bad'})]);
+    multicast.broadcastDeviceData([device('a', {z:4}, {z:'good'})]);
+    for (const peer of [a,b,c]) {
+        while (peer.callbacks.length) peer.flush();
+        assert.equal(peer.sent.at(-2).payload.devices[0].quality.analog.z, 'bad');
+        assert.equal(peer.sent.at(-1).payload.devices[0].analog.z, 4);
+        assert.equal(multicast.outbound.get(peer).bytes, 0);
+    }
+    multicast.close();
     console.log('PASS healthy broadcast peers share one immutable JSON snapshot');
     const ws = new HeldSocket(); const queue = new WsOutboundQueue(ws);
     queue.enqueue({ type: 'welcome' });

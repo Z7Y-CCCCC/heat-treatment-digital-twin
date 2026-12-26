@@ -1,5 +1,6 @@
 const express = require('express');
 const router = express.Router();
+const { factoryDevices, factoryPoints, deviceInFactory } = require('../services/factoryRead');
 const { getDb } = require('../db/database');
 const { parseAlarmCondition } = require('../services/pointAlarm');
 const { trendHistory, queryRange,rawHistory } = require('../services/pointHistory');
@@ -50,8 +51,12 @@ router.get('/history/records',async(req,res)=>{
     try{
         queryRange(req.query);const db=await getDb(),deviceId=String(req.query.device_id || ''),pointId=String(req.query.point_id || '');
         if(!await deviceInFactory(db,deviceId,req.factoryId) || !await db.get('SELECT id FROM data_points WHERE id=? AND device_id=?',[pointId,deviceId]))return res.status(404).json({error:'设备或点位不属于当前工厂'});
+        const factoryStatuses=global.dataEngine?.getFactoryStatuses?.();
+        const status=factoryStatuses ? (factoryStatuses[req.factoryId] || null) : (global.dataEngine?.getStatus?.() || null);
+        const mode=String(req.query.source_mode || (status?.mode === 'simulation' ? 'simulation' : 'integrated_plc')).trim();
+        if(!['simulation','integrated_plc'].includes(mode))return res.status(400).json({error:'采样来源无效'});
         const point=await db.get('SELECT history_mode,history_days FROM data_points WHERE id=?',[pointId]);
-        res.json({...await rawHistory(db,{factoryId:req.factoryId,deviceId,pointId},req.query),factoryId:req.factoryId,deviceId,pointId,
+        res.json({...await rawHistory(db,{factoryId:req.factoryId,deviceId,pointId,sourceMode:mode},req.query),factoryId:req.factoryId,deviceId,pointId,sourceMode:mode,
             retentionPolicy:await readPolicy(db,req.factoryId),pointPolicy:normalizePointPolicy({mode:point.history_mode,days:point.history_days})});
     }catch(error){res.status(400).json({error:error.message});}
 });
@@ -61,8 +66,9 @@ router.get('/history', async(req,res)=>{
         queryRange(req.query);
         const db=await getDb(),deviceId=String(req.query.device_id || ''),pointId=String(req.query.point_id || '');
         if(!await deviceInFactory(db,deviceId,req.factoryId) || !await db.get('SELECT id FROM data_points WHERE id=? AND device_id=?',[pointId,deviceId]))return res.status(404).json({error:'设备或点位不属于当前工厂'});
-        const status=global.dataEngine?.getFactoryStatuses?.()?.[req.factoryId] || global.dataEngine?.getStatus?.();
-        const mode=String(req.query.source_mode || status?.mode || 'integrated_plc');
+        const factoryStatuses=global.dataEngine?.getFactoryStatuses?.();
+        const status=factoryStatuses ? (factoryStatuses[req.factoryId] || null) : (global.dataEngine?.getStatus?.() || null);
+        const mode=String(req.query.source_mode || (status?.mode === 'simulation' ? 'simulation' : 'integrated_plc')).trim();
         if(!['simulation','integrated_plc'].includes(mode))return res.status(400).json({error:'采样来源无效'});
         const result=await trendHistory(db,{factoryId:req.factoryId,deviceId,pointId,sourceMode:mode},req.query);
         const point=await db.get('SELECT history_mode,history_days FROM data_points WHERE id=?',[pointId]);
@@ -138,19 +144,8 @@ function roleFromUsage(usage, internalName) {
     return internalName;
 }
 
-async function deviceInFactory(db, deviceId, factoryId) {
-    const device = await db.get('SELECT * FROM devices WHERE id = ?', [deviceId]);
-    if (!device) return null;
-    if (device.line_id) {
-        const owner = await db.get(`SELECT w.id FROM \`lines\` l JOIN workshops w ON w.id = l.workshop_id
-            WHERE l.id = ? AND w.factory_id = ?`, [device.line_id, factoryId]);
-        return owner ? device : null;
-    }
-    let config = {};
-    try { config = typeof device.instance_config === 'object' ? device.instance_config : JSON.parse(device.instance_config || '{}'); } catch { /* invalid legacy config */ }
-    const workshopId = config.workshop_id || config.workshopId;
-    return workshopId && await db.get('SELECT id FROM workshops WHERE id = ? AND factory_id = ?', [workshopId, factoryId]) ? device : null;
-}
+// Ownership follows canonical precedence in services/factoryRead.js
+// (line_id -> railLineId/laneLineId -> legacy workshop_id hint).
 
 function parseVoiceConfig(value) {
     if (value === undefined || value === null || value === '') return { enabled: false, rules: [] };
@@ -425,15 +420,8 @@ router.get('/', async (req, res) => {
     try {
         const db = await getDb();
         const { device_id } = req.query;
-        if (device_id && !await deviceInFactory(db, device_id, req.factoryId)) return res.json([]);
-        const points = device_id
-            ? await db.all('SELECT * FROM data_points WHERE device_id = ?', [device_id])
-            : await db.all('SELECT * FROM data_points ORDER BY device_id');
-        if (device_id) return res.json(points);
-        const ownedDeviceIds = new Set();
-        const devices = await db.all('SELECT id FROM devices');
-        for (const device of devices) if (await deviceInFactory(db, device.id, req.factoryId)) ownedDeviceIds.add(String(device.id));
-        res.json(points.filter(point => ownedDeviceIds.has(String(point.device_id))));
+        const devices = await factoryDevices(db, req.factoryId, { deviceId: device_id, idsOnly: true });
+        res.json(await factoryPoints(db, devices));
     } catch (e) {
         res.status(500).json({ error: e.message });
     }

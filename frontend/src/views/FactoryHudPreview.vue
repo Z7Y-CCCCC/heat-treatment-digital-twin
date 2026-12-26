@@ -103,7 +103,8 @@ async function syncConfiguration() {
     if(nextSignature!==signature) {
       sceneLoading.value=!sceneState
       const nextScene=await buildConfiguredFactoryScene(plan,{cancelled:()=>disposed,signal:sceneRequest.signal})
-      if(!nextScene || disposed) return
+      if(!nextScene) return
+      if(disposed){nextScene.dispose();return}
       const previous=sceneState
       scene.add(nextScene.root);sceneState=nextScene
       if(previous){scene.remove(previous.root);previous.dispose()}
@@ -238,7 +239,9 @@ onUnmounted(()=>{
   stopAdminSessionTracking()
   disposed=true;pollingRequests.dispose();sceneRequest.abort();navigationRequest.abort();nativeNavigator.dispose();clearTimeout(timer);clearTimeout(refreshTimer);clearInterval(pollTimer);cancelAnimationFrame(animationFrame)
   document.removeEventListener('visibilitychange',onVisibility);projectionReceiver.clear();store.dispose();resizeObserver?.disconnect();controls?.dispose()
-  scenePass?.dispose();aoPass?.dispose();outputPass?.dispose();composer?.dispose();disposeSceneObject(scene);renderer?.dispose()
+  scenePass?.dispose();aoPass?.dispose();outputPass?.dispose();composer?.dispose()
+  if(sceneState){scene.remove(sceneState.root);sceneState.dispose();sceneState=null}
+  disposeSceneObject(scene);renderer?.dispose();renderer?.forceContextLoss?.()
 })
 </script>
 

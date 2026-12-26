@@ -1,18 +1,39 @@
 'use strict';
 const {createHash} = require('node:crypto');
-function observedSamples(factoryId, devices, mode) {
+const { observedFields } = require('./pointReadQuality');
+const { pointRetention } = require('./historyPolicy');
+// Durable v1 tuple. Keep all identity fields and the original policy decision;
+// replay never consults the current factory mode, clock or point configuration.
+function expandSample(factoryId, tuple) {
+    const [deviceId,pointId,pointKey,pointName,unit,sourceMode,sampledAt,value,quality,retentionUntil] = tuple;
+    const record = { factoryId,deviceId,pointId,pointKey,pointName,unit,sourceMode,sampledAt,
+        valueJson:JSON.stringify(value),valueNumber:value===null || value==='' || !Number.isFinite(Number(value)) ? null : Number(value),quality };
+    record.sampleKey = createHash('sha256').update(JSON.stringify([factoryId,deviceId,pointId,sourceMode,sampledAt,quality])).digest('hex');
+    if (retentionUntil !== undefined) record.retentionUntil = retentionUntil;
+    return record;
+}
+function decodeHistoryBlock(factoryId, block) {
+    const { version, rows } = JSON.parse(block.payload);
+    if (version !== 1 || !Array.isArray(rows) || !rows.length || rows.length !== block.samples || rows.length > 1024
+        || rows.some(row => !Array.isArray(row) || row.length !== 10)) throw Error('Invalid history block');
+    return rows.map(row => expandSample(factoryId, row));
+}
+function observedSamples(factoryId, devices, mode, policy, points, compact = false) {
     const records=[];
-    for(const device of devices || []) for(const [key,meta] of Object.entries(device.pointMeta || {})) {
+    for(const device of devices || []) for(const [key,meta] of Object.entries(device[observedFields] || device.pointMeta || {})) {
         if(!meta.id || !device.furnace_id)continue; // No invented/unconfigured demo points.
-        const [group,field]=key.split('.'), raw=device[group]?.[field], quality=device.quality?.[group]?.[field] || 'bad';
-        const timestamp=Number(quality==='good' ? meta.timestamp || device.timestamp : device.timestamp);
+        const dot=key.indexOf('.'), group=key.slice(0,dot), field=key.slice(dot+1);
+        const quality=device.quality?.[group]?.[field] || 'bad';
+        const timestamp=Number(quality==='good' ? (mode==='integrated_plc' ? meta.timestamp : meta.timestamp || device.timestamp) : device.timestamp);
         if(!Number.isSafeInteger(timestamp) || timestamp<=0 || !['good','bad','stale'].includes(quality))continue;
+        // Decide before serializing the value or hashing its deduplication key.
+        const retention = policy && pointRetention(policy, points, String(device.furnace_id), meta.id, timestamp);
+        if (retention && !retention.record) continue;
+        const raw=device[group]?.[field];
         const value=quality==='good' && ['number','string','boolean'].includes(typeof raw) && (typeof raw!=='number' || Number.isFinite(raw)) ? raw : null;
-        const record={factoryId:String(factoryId),deviceId:String(device.furnace_id),pointId:String(meta.id),pointKey:key,
-            pointName:String(meta.label || meta.name || key).slice(0,255),unit:String(meta.unit || '').slice(0,64),sourceMode:mode,
-            sampledAt:timestamp,valueJson:JSON.stringify(value),valueNumber:value===null || value==='' || !Number.isFinite(Number(value)) ? null : Number(value),quality};
-        record.sampleKey=createHash('sha256').update(JSON.stringify([record.factoryId,record.deviceId,record.pointId,mode,timestamp,quality])).digest('hex');
-        records.push(record);
+        const tuple = [String(device.furnace_id),String(meta.id),key,String(meta.label || meta.name || key).slice(0,255),
+            String(meta.unit || '').slice(0,64),mode,timestamp,value,quality,retention?.retentionUntil];
+        records.push(compact ? tuple : expandSample(String(factoryId), tuple));
     }
     return records;
 }
@@ -49,12 +70,14 @@ async function trendHistory(db, scope, input) {
 async function rawHistory(db,scope,input){
     const {from,to,limit}=queryRange(input),afterTime=Number(input.after_time ?? from),afterKey=String(input.after_key || '');
     if(!Number.isSafeInteger(afterTime) || afterTime<from || afterTime>to || (afterKey && !/^[a-f0-9]{64}$/.test(afterKey)))throw Error('历史分页游标无效');
-    const rows=await db.all(`SELECT * FROM point_samples WHERE factory_id=? AND device_id=? AND point_id=?
+    const sourceFilter = scope.sourceMode ? ' AND source_mode=?' : '';
+    const params = [scope.factoryId,scope.deviceId,scope.pointId,...(scope.sourceMode ? [scope.sourceMode] : []),from,to,afterTime,afterTime,afterKey,Date.now()];
+    const rows=await db.all(`SELECT * FROM point_samples WHERE factory_id=? AND device_id=? AND point_id=?${sourceFilter}
         AND sampled_at>=? AND sampled_at<=? AND (sampled_at>? OR (sampled_at=? AND sample_key>?))
         AND (retention_until IS NULL OR retention_until>=?)
-        ORDER BY sampled_at,sample_key LIMIT ${limit+1}`,[scope.factoryId,scope.deviceId,scope.pointId,from,to,afterTime,afterTime,afterKey,Date.now()]);
+        ORDER BY sampled_at,sample_key LIMIT ${limit+1}`,params);
     const more=rows.length>limit,kept=rows.slice(0,limit),last=kept.at(-1);
     return {rows:kept.map(row=>({...row,value:JSON.parse(row.value_json)})),retention:'configured',drawingOnly:false,
         next:more && last?{after_time:Number(last.sampled_at),after_key:last.sample_key}:null};
 }
-module.exports={observedSamples,queryRange,trendHistory,rawHistory};
+module.exports={observedSamples,decodeHistoryBlock,queryRange,trendHistory,rawHistory};

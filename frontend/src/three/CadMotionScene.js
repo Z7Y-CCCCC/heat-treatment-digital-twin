@@ -1,3 +1,4 @@
+import { disposeSceneObject } from '../runtime/sceneResources.js'
 import * as T from 'three'
 import {GLTFLoader} from 'three/examples/jsm/loaders/GLTFLoader.js'
 import {OrbitControls} from 'three/examples/jsm/controls/OrbitControls.js'
@@ -23,7 +24,7 @@ export class CadMotionScene {
         let previous=performance.now();this.render=now=>{if(this.disposed||this.active===false)return;const delta=Math.min(.1,Math.max(0,(now-previous)/1000));previous=now;onTick(delta);this.controls.update();this.renderer.render(this.scene,this.camera);this.raf=requestAnimationFrame(this.render)}
         this.raf=requestAnimationFrame(this.render)
     }
-    release(root){const g=new Set(),m=new Set(),textures=new Set();root.traverse(o=>{if(o.geometry)g.add(o.geometry);for(const mat of [].concat(o.material||[]))m.add(mat)});for(const mat of m)for(const value of Object.values(mat))if(value?.isTexture)textures.add(value);textures.forEach(o=>o.dispose());g.forEach(o=>o.dispose());m.forEach(o=>o.dispose())}
+    release(root){ disposeSceneObject(root) }
     async load(url,id){
         const gltf=await new GLTFLoader().loadAsync(url);restoreGltfNodeNames(gltf)
         if(this.disposed){this.release(gltf.scene);return}

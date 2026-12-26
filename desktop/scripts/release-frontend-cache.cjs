@@ -5,10 +5,15 @@ const { prepareResourceDirectory } = require('./resource-preparation.cjs');
 function inputFingerprint(frontend, env) {
   const hash = crypto.createHash('sha256');
   hash.update('release-vite-v2\0' + process.version + '\0' + fs.readFileSync(__filename));
-  function visit(file) {
-    if (!fs.existsSync(file)) return;
-    if (fs.statSync(file).isDirectory()) {
-      for (const name of fs.readdirSync(file).sort()) visit(path.join(file,name));
+  function visit(file, entry) {
+    // Only top-level inputs are optional. A file that vanishes after readdir
+    // must fail the scan rather than silently disappearing from its proof.
+    if (!entry && !fs.existsSync(file)) return;
+    const info = !entry || entry.isSymbolicLink() ? fs.statSync(file) : entry;
+    if (info.isDirectory()) {
+      const children = fs.readdirSync(file, { withFileTypes: true });
+      children.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+      for (const child of children) visit(path.join(file, child.name), child);
     } else hash.update(path.relative(frontend,file) + '\0' + sha256(file) + '\0');
   }
   // Test screenshots, running dev logs and editor output are NOT Vite inputs.

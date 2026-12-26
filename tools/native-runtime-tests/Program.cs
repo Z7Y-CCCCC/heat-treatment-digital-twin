@@ -9,10 +9,148 @@ using Newtonsoft.Json.Linq;
 
 internal static partial class Program
 {
+    private static Task CollectorPointLifetime()
+    {
+        var order = new HeatTreatment.DigitalTwin.Runtime.CollectorPointDisplay.FrameOrder();
+        JObject Scan(long session, long seq) => new JObject { ["sessionId"]=session, ["sequence"]=seq };
+        if (!order.Accept("A",Scan(1,2)) || order.Accept("A",Scan(1,2)) || order.Accept("A",Scan(1,1))
+            || !order.Accept("A",Scan(2,1)) || order.Accept("A",Scan(1,99)) || !order.Accept("B",Scan(2,1)))
+            throw new Exception("Unexpected telemetry ordering across restarts or devices");
+        var invalid = Scan(2,1);
+        invalid["communicationOnline"] = false; invalid["connectionStatusTimestamp"] = 12345;
+        if (!order.Accept("A",invalid) || order.Accept("A",Scan(2,1)))
+            throw new Exception("Disconnect must invalidate without accepting a replay");
+        order.Clear(false);
+        if (order.Accept("A",Scan(2,3)) || !order.Accept("A",Scan(3,1)))
+            throw new Exception("Mode switch accepted an old scan or blocked simulation");
+        order.Clear(false);
+        if (order.Accept("A",Scan(2,4)) || !order.Accept("B",Scan(4,1)) || order.Accept("A",Scan(3,2)))
+            throw new Exception("Retired collector sessions survived round trip");
+        order.Clear(true);
+        if (!order.Accept("A",Scan(1,1))) throw new Exception("Different factory inherited session floor");
+        var frame = JObject.Parse(@"{'sourceMode':'integrated_plc','communicationOnline':true,'timestamp':9200,
+            'pointMeta':{'analog.temp':{'id':42,'timestamp':1000,'expiresAt':7000,'configuredTag':'old'}},
+            'quality':{'analog':{'temp':'good'}}}");
+        var point = new DataPointDto { Id = 42, PlcTag = "old" };
+        string Read(long now) => HeatTreatment.DigitalTwin.Runtime.CollectorPointDisplay.Quality(frame, point, "analog", "temp", now);
+        if (Read(7000) != "good" || Read(9200) != "stale" || HeatTreatment.DigitalTwin.Runtime.CollectorPointDisplay.Online(frame) != true)
+            throw new Exception("Device frame incorrectly renewed the temperature or lost communication");
+        point.PlcTag = "new";
+        if (Read(6000) != "bad") throw new Exception("Changed address inherited old value");
+        point.PlcTag = "old"; point.Id = 43;
+        if (Read(6000) != "bad") throw new Exception("Wrong point accepted");
+
+        // Clock skew immunity (+60s and -60s), backend-authored config_version mutation,
+        // legacy frame expiry, alarmSummary priority, inverted/threshold alarms, alarm_record_role exclusion,
+        // and stream-silence expiry for online/running/alarm states.
+        const string backendVersion = "[\"DB1,INT0\",\"\",\"\",\"\",\"INT\",\"READ\",\"analog\",\"\",\"temp\",\"0.00001\",\"0\",\"x + 2\",\"1000\",\"normal\",\"!=0\"]";
+        var fullPoint = new DataPointDto
+        {
+            Id = 50, DeviceId = "D1", Name = "temp", Category = "analog", PlcTag = "DB1,INT0",
+            DataType = "INT", AccessType = "READ", SampleIntervalMs = 1000, PointKind = "normal",
+            AlarmCondition = "!=0", ConfigVersion = backendVersion
+        };
+        const long collectorNow = 1700000000000L;
+        foreach (var skew in new[] { 60000L, -60000L })
+        {
+            var receivedAt = collectorNow + skew;
+            var skewedFrame = new JObject
+            {
+                ["sourceMode"] = "integrated_plc",
+                ["communicationOnline"] = true,
+                ["furnace_id"] = "D1",
+                ["timestamp"] = collectorNow,
+                ["analog"] = new JObject { ["temp"] = 802, ["low_temp"] = 20 },
+                ["status"] = new JObject { ["running"] = true, ["inverted_alarm"] = 0, ["txt_record"] = "E01" },
+                ["quality"] = new JObject
+                {
+                    ["analog"] = new JObject { ["temp"] = "good", ["low_temp"] = "good" },
+                    ["status"] = new JObject { ["running"] = "good", ["inverted_alarm"] = "good", ["txt_record"] = "good" }
+                },
+                ["pointMeta"] = new JObject
+                {
+                    ["analog.temp"] = new JObject { ["id"] = 50, ["configuredTag"] = "DB1,INT0", ["configVersion"] = backendVersion, ["timestamp"] = collectorNow - 2000, ["expiresAt"] = collectorNow + 4000, ["ttlMs"] = 6000 },
+                    ["analog.low_temp"] = new JObject { ["id"] = 53, ["timestamp"] = collectorNow - 1000, ["expiresAt"] = collectorNow + 5000, ["ttlMs"] = 6000 },
+                    ["status.running"] = new JObject { ["id"] = 51, ["timestamp"] = collectorNow - 1000, ["expiresAt"] = collectorNow + 5000, ["ttlMs"] = 6000 },
+                    ["status.inverted_alarm"] = new JObject { ["id"] = 52, ["timestamp"] = collectorNow - 1000, ["expiresAt"] = collectorNow + 5000, ["ttlMs"] = 6000 },
+                    ["status.txt_record"] = new JObject { ["id"] = 54, ["timestamp"] = collectorNow - 1000, ["expiresAt"] = collectorNow + 5000, ["ttlMs"] = 6000 }
+                }
+            };
+            if (HeatTreatment.DigitalTwin.Runtime.CollectorPointDisplay.Quality(skewedFrame, fullPoint, "analog", "temp", receivedAt + 4000, receivedAt) != "good")
+                throw new Exception($"Clock skew {skew} prematurely expired valid sample");
+            if (HeatTreatment.DigitalTwin.Runtime.CollectorPointDisplay.Quality(skewedFrame, fullPoint, "analog", "temp", receivedAt + 4001, receivedAt) != "stale")
+                throw new Exception($"Clock skew {skew} failed to expire stale sample");
+            var mutated = new DataPointDto
+            {
+                Id = 50, DeviceId = "D1", Name = "temp", Category = "analog", PlcTag = "DB1,INT0",
+                DataType = "INT", AccessType = "READ", SampleIntervalMs = 1000, PointKind = "normal",
+                AlarmCondition = "!=0", ConfigVersion = "[\"DB1,INT0\",\"\",\"\",\"\",\"INT\",\"READ\",\"analog\",\"\",\"temp\",\"1\",\"0\",\"x + 2\",\"1000\",\"normal\",\"!=0\"]"
+            };
+            if (HeatTreatment.DigitalTwin.Runtime.CollectorPointDisplay.Quality(skewedFrame, mutated, "analog", "temp", receivedAt + 1000, receivedAt) != "bad")
+                throw new Exception("Same-ID config_version mutation accepted pre-edit value");
+            if (!HeatTreatment.DigitalTwin.Runtime.CollectorPointDisplay.IsRunning(skewedFrame, receivedAt + 4000, receivedAt))
+                throw new Exception("Fresh running state rejected");
+            if (HeatTreatment.DigitalTwin.Runtime.CollectorPointDisplay.IsRunning(skewedFrame, receivedAt + 5001, receivedAt))
+                throw new Exception("Expired running state stayed active during silence");
+            if (HeatTreatment.DigitalTwin.Runtime.CollectorPointDisplay.Online(skewedFrame, receivedAt + 12000, receivedAt) != true)
+                throw new Exception("Device within 2x min TTL should remain online");
+            if (HeatTreatment.DigitalTwin.Runtime.CollectorPointDisplay.Online(skewedFrame, receivedAt + 12001, receivedAt) != false)
+                throw new Exception("Silent device past 2x min TTL stayed online");
+
+            // Fallback evaluation without alarmSummary: inverted (=0), threshold (>850), and alarm_record_role exclusion.
+            var invertedAlarm = new DataPointDto { Id = 52, DeviceId = "D1", Name = "inverted_alarm", Category = "status", PointKind = "alarm", AlarmCondition = "=0" };
+            var thresholdAlarm = new DataPointDto { Id = 53, DeviceId = "D1", Name = "low_temp", Category = "analog", PointKind = "alarm", AlarmCondition = ">850" };
+            var recordPoint = new DataPointDto { Id = 54, DeviceId = "D1", Name = "txt_record", Category = "status", PointKind = "alarm", AlarmRecordRole = "txt_record" };
+            if (!HeatTreatment.DigitalTwin.Runtime.CollectorPointDisplay.HasActiveAlarm(skewedFrame, new[] { invertedAlarm }, receivedAt + 4000, receivedAt))
+                throw new Exception("Inverted =0 alarm failed to trigger when value is 0");
+            if (HeatTreatment.DigitalTwin.Runtime.CollectorPointDisplay.HasActiveAlarm(skewedFrame, new[] { invertedAlarm }, receivedAt + 5001, receivedAt))
+                throw new Exception("Expired inverted alarm stayed active during silence");
+            if (HeatTreatment.DigitalTwin.Runtime.CollectorPointDisplay.HasActiveAlarm(skewedFrame, new[] { thresholdAlarm }, receivedAt + 1000, receivedAt))
+                throw new Exception("Threshold >850 alarm falsely triggered at value 20");
+            if (HeatTreatment.DigitalTwin.Runtime.CollectorPointDisplay.HasActiveAlarm(skewedFrame, new[] { recordPoint }, receivedAt + 1000, receivedAt))
+                throw new Exception("alarm_record_role metadata point falsely triggered alarm");
+
+            // Authoritative alarmSummary wins over raw point inspection and expires during stream silence.
+            var summaryFrame = (JObject)skewedFrame.DeepClone();
+            summaryFrame["alarmSummary"] = new JObject { ["active"] = true, ["quality"] = "good" };
+            if (!HeatTreatment.DigitalTwin.Runtime.CollectorPointDisplay.HasActiveAlarm(summaryFrame, new[] { thresholdAlarm }, receivedAt + 5999, receivedAt))
+                throw new Exception("Authoritative active alarmSummary was ignored");
+            if (HeatTreatment.DigitalTwin.Runtime.CollectorPointDisplay.HasActiveAlarm(summaryFrame, new[] { thresholdAlarm }, receivedAt + 6001, receivedAt))
+                throw new Exception("Authoritative alarmSummary did not expire during stream silence");
+            summaryFrame["alarmSummary"] = new JObject { ["active"] = false, ["quality"] = "good" };
+            if (HeatTreatment.DigitalTwin.Runtime.CollectorPointDisplay.HasActiveAlarm(summaryFrame, new[] { invertedAlarm }, receivedAt + 1000, receivedAt))
+                throw new Exception("Authoritative inactive alarmSummary was overridden by fallback scan");
+        }
+
+        // Pure slow device (30s / 90s TTL) remains online at 20s silence while mixed {1s, 60s} expires at 12s silence.
+        var slowFrame = JObject.Parse(@"{'sourceMode':'integrated_plc','communicationOnline':true,'timestamp':1700000000000,
+            'pointMeta':{'analog.temp':{'id':60,'timestamp':1700000000000,'ttlMs':90000}},
+            'quality':{'analog':{'temp':'good'}}}");
+        if (HeatTreatment.DigitalTwin.Runtime.CollectorPointDisplay.Online(slowFrame, 1700000020000L, 1700000000000L) != true)
+            throw new Exception("Pure 30s slow device falsely marked offline at 20s");
+        var mixedFrame = JObject.Parse(@"{'sourceMode':'integrated_plc','communicationOnline':true,'timestamp':1700000000000,
+            'pointMeta':{'analog.temp':{'id':61,'timestamp':1700000000000,'ttlMs':6000},'analog.slow':{'id':62,'timestamp':1700000000000,'ttlMs':180000}},
+            'quality':{'analog':{'temp':'good','slow':'good'}}}");
+        if (HeatTreatment.DigitalTwin.Runtime.CollectorPointDisplay.Online(mixedFrame, 1700000012001L, 1700000000000L) != false)
+            throw new Exception("Mixed {1s,60s} device stayed online past 12s silence");
+
+        // Legacy frame without expiresAt still expires locally.
+        var legacyFrame = JObject.Parse(@"{'sourceMode':'integrated_plc','communicationOnline':true,'timestamp':1700000000000,
+            'pointMeta':{'analog.temp':{'id':42,'timestamp':1699999999000}},
+            'quality':{'analog':{'temp':'good'}}}");
+        var legacyPoint = new DataPointDto { Id = 42, SampleIntervalMs = 1000 };
+        if (HeatTreatment.DigitalTwin.Runtime.CollectorPointDisplay.Quality(legacyFrame, legacyPoint, "analog", "temp", 1700000005000L, 1700000000000L) != "good")
+            throw new Exception("Legacy frame expired too early");
+        if (HeatTreatment.DigitalTwin.Runtime.CollectorPointDisplay.Quality(legacyFrame, legacyPoint, "analog", "temp", 1700000005001L, 1700000000000L) != "stale")
+            throw new Exception("Legacy frame without expiresAt never expired locally");
+        return Task.CompletedTask;
+    }
+
     private static async Task Main()
     {
         var tests = new (string Name, Func<Task> Run)[]
         {
+            ("collector validity expires independently of connection and sibling scans", CollectorPointLifetime),
             ("model import yields bounded work slices without starving behind busy frame startup", ModelImportBudgetRemainsCooperative),
             ("adaptive display path preserves mouth, metre dimensions and strict direction/height boundaries",AdaptiveTransferGeometryMatches),
             ("bidirectional native transfer fork, hook and cargo match all shared Three cycle traces",TransferCycleMatchesSharedTraces),

@@ -309,6 +309,17 @@ test('an existing decorative part container retains its old binding but never cr
   assert.match(f.renderText(),/保留的分组/);assert.doesNotMatch(f.renderText(),/不应显示的设备名/);assert.equal(f.requests(),0)
 })
 
+test('unconfigured production estimates stay hidden without hiding measured zero or fixed user content',async t=>{
+  const f=await mountWidget(t,{id:'pending-kpis',type:'metrics',content:{items:[
+    {label:'产量',path:'metrics.current_output'},{label:'目标',path:'metrics.daily_target'},
+    {label:'完成进度',path:'metrics.progress_percent'},{label:'能耗',path:'metrics.energy_consumption'},
+    {label:'在线数',path:'metrics.online_devices'},{label:'自定义',valueSource:'fixed',value:'用户值'}
+  ]},data:{mode:'static'}},{metrics:{current_output:null,daily_target:null,overall_oee:null,energy_consumption:null,online_devices:0}})
+  assert.doesNotMatch(f.renderText(),/产量|目标|完成进度|能耗|OEE/)
+  assert.match(f.renderText(),/在线数\s*0/)
+  assert.match(f.renderText(),/用户值/)
+})
+
 test('ordinary non-skin metrics rings follow the selected primary/field source rather than ignoring the existing control',async t=>{
   const f=await mountWidget(t,{id:'ordinary-ring',type:'metrics',content:{items:[],useBoundRing:true,chartPath:'metrics.overall_oee'},data:{mode:'runtime',path:'metrics.current_output',deviceScope:'global'}},{metrics:{current_output:37,overall_oee:64}})
   assert.equal(f.chart().series[0].data[0].value,37)

@@ -1,6 +1,7 @@
 import { reactive, ref } from 'vue';
 import { API_BASE, getWebSocketUrl } from './backendEndpoint.js';
 import { adminFetch } from './adminSession.js';
+import { getFactoryScope } from './factoryScope.js';
 
 // Only stores whose owners already requested a realtime channel participate.
 // A header action never creates a telemetry/metrics subscription by itself.
@@ -21,6 +22,12 @@ export function reconnectActiveDashboardChannels(options = {}) {
     const clear = () => { if (activeChannelReconnect === operation) activeChannelReconnect = null; };
     operation.then(clear, clear);
     return operation;
+}
+
+function validField(data, group, field) {
+    const quality = data.quality?.[group]?.[field]
+    if (quality && quality !== 'good') return null
+    return data[group]?.[field]
 }
 
 function getDeviceQuality(data) {
@@ -80,11 +87,9 @@ export function createDashboardDataStore(options = {}) {
     const selectedDeviceData = reactive({});
     const deviceStatusMap = reactive({});
     const deviceDataMap = reactive({});
+    const unavailableMetrics = { current_output: null, daily_target: null, overall_oee: null, energy_consumption: null };
     const metrics = reactive({
-        current_output: 0,
-        daily_target: 1,
-        overall_oee: 0,
-        energy_consumption: 0,
+        ...unavailableMetrics,
         running_devices: 0,
         alarm_devices: 0,
         online_devices: 0,
@@ -253,13 +258,76 @@ export function createDashboardDataStore(options = {}) {
         if (cachedData) Object.assign(selectedDeviceData, cachedData);
     }
 
+    let sourceMode = null, sourceFactory = '';
+    // A single collector session owns all devices in this factory. Keep its
+    // lower bound even while the mode switch empties the presentation maps.
+    let sessionFloor = 0, activeSession = 0;
+    function changeSource(mode, factoryId = '') {
+        const nextFactory = factoryId ? String(factoryId) : sourceFactory;
+        const factoryChanged = !!factoryId && String(factoryId) !== sourceFactory;
+        const explicitMode = ['simulation', 'integrated_plc', 'external'].includes(mode) ? mode : null;
+        const nextMode = explicitMode || (factoryChanged ? 'external' : sourceMode);
+        if (!explicitMode && !factoryChanged) return;
+        if (sourceMode === nextMode && sourceFactory === nextFactory) return;
+        if (factoryChanged) sessionFloor = 0;
+        else if (activeSession) sessionFloor = activeSession + 1;
+        activeSession = 0;
+        collectionStatusTimestamp = -Infinity;
+        collectionStatusMessage = '';
+        plcStatusText.value = '等待采集状态...';
+        sourceMode = nextMode;
+        sourceFactory = nextFactory;
+        collectionScopeGeneration++;
+        eventsRequestId++;
+        eventsInFlight = false;
+        events.value = [];
+        trendPoints.value = [];
+        lastRealtimeFrameAt = lastTrendUpdateAt = lastEventsRefreshAt = lastMetricsRefreshAt = 0;
+        latestDeviceDataMap.clear();
+        latestMotionDataMap.clear();
+        lastSeenMap.clear();
+        for (const key of Object.keys(deviceDataMap)) delete deviceDataMap[key];
+        for (const key of Object.keys(selectedDeviceData)) delete selectedDeviceData[key];
+        for (const [id, status] of Object.entries(deviceStatusMap)) {
+            deviceStatusMap[id] = { name: status.name, temp: '--', carbon: '--', running: false, alarm: false, online: false, quality: 'unknown', lastSeen: null };
+        }
+        recomputeMetricsFromRuntime();
+    }
+
+    function acceptsSource(data) {
+        const factory = data.factoryId || data.factory_id
+        return !(sourceFactory && factory && String(factory) !== sourceFactory)
+            && !(sourceMode && data.sourceMode && data.sourceMode !== sourceMode)
+            && (data.sessionId == null || (Number.isSafeInteger(data.sessionId) && data.sessionId >= sessionFloor))
+    }
+
+    function observeSession(session) {
+        if (!session || session <= activeSession) return;
+        activeSession = sessionFloor = session;
+        collectionStatusTimestamp = -Infinity;
+        collectionStatusMessage = '';
+    }
+
     function applyDeviceRealtimeData(data, deferMetrics = false) {
         if (disposed || !data?.furnace_id || !acceptsDevice(data.furnace_id)) return;
+        if (!acceptsSource(data)) return;
+        const previous = latestDeviceDataMap.get(data.furnace_id);
+        if (previous?.sessionId && data.sessionId && data.sessionId < previous.sessionId) return;
+        if (!data.motionInputOnly && previous) {
+            // A disconnect invalidates the last scan without creating a new one.
+            const invalidation = data.communicationOnline === false && data.connectionStatusTimestamp;
+            if (previous.sessionId) {
+                if (!data.sessionId || !Number.isSafeInteger(data.sequence)) return;
+                if (data.sessionId === previous.sessionId && (data.sequence < previous.sequence
+                    || (data.sequence === previous.sequence && !invalidation))) return;
+            } else if (data.sourceMode && !data.sessionId && previous.sourceMode === data.sourceMode
+                && data.timestamp > 0 && previous.timestamp > 0 && (data.timestamp < previous.timestamp
+                    || (data.timestamp === previous.timestamp && !invalidation))) return;
+        }
         if (data.motionInputs) latestMotionDataMap.set(data.furnace_id, { data, receivedAt: Date.now() });
         if (data.motionInputOnly === true) {
             // An independent data-table read is not a PLC acquisition. Keep
             // device status, telemetry, trends and lastSeen untouched.
-            const previous = latestDeviceDataMap.get(data.furnace_id);
             if (previous) {
                 const merged = { ...previous, motionInputs: data.motionInputs || {} };
                 latestDeviceDataMap.set(data.furnace_id, merged);
@@ -274,6 +342,7 @@ export function createDashboardDataStore(options = {}) {
             return;
         }
 
+        observeSession(data.sessionId);
         lastRealtimeFrameAt = Date.now();
         latestDeviceDataMap.set(data.furnace_id, data);
         deviceDataMap[data.furnace_id] = { ...data };
@@ -282,11 +351,11 @@ export function createDashboardDataStore(options = {}) {
         const quality = getDeviceQuality(data);
         deviceStatusMap[data.furnace_id] = {
             name: data.furnace_name,
-            temp: data.analog?.actual_temp ?? '--',
-            carbon: data.analog?.actual_carbon ?? '--',
-            running: !!data.status?.running,
-            alarm: !!data.status?.alarm,
-            online: quality !== 'bad',
+            temp: validField(data, 'analog', 'actual_temp') ?? '--',
+            carbon: validField(data, 'analog', 'actual_carbon') ?? '--',
+            running: !!validField(data, 'status', 'running'),
+            alarm: data.alarmSummary ? (data.alarmSummary.quality === 'good' && data.alarmSummary.active === true) : !!validField(data, 'status', 'alarm'),
+            online: data.communicationOnline ?? (quality !== 'bad'),
             quality,
             lastSeen: Date.now()
         };
@@ -355,17 +424,24 @@ export function createDashboardDataStore(options = {}) {
     }
 
     function applyPlcStatus(payload) {
-        if (disposed) return;
+        if (disposed || !payload || !acceptsSource(payload)) return;
+        observeSession(payload.sessionId);
         plcStatusText.value = resolveCollectionStatus(payload) || payload?.status || '状态未知';
         (Array.isArray(payload?.devices) ? payload.devices : []).forEach((deviceStatus) => {
             const deviceId = deviceStatus.deviceId;
-            if (!deviceId || !acceptsDevice(deviceId)) return;
+            if (!deviceId || !acceptsDevice(deviceId) || !acceptsSource(deviceStatus)) return;
+            if (payload.sessionId && payload.sessionId < latestDeviceDataMap.get(deviceId)?.sessionId) return;
             const quality = deviceStatus.quality || qualityFromPlcStatus(deviceStatus.status);
             const previous = deviceStatusMap[deviceId] || {};
+            const nextOnline = deviceStatus.online ?? (quality === 'good');
+            // Once telemetry was invalidated, a status heartbeat is not a new scan.
+            if (nextOnline && lastSeenMap.has(deviceId) && !deviceStatus.noReadablePoints
+                && (previous.online === false || (previous.quality === 'stale' && quality === 'good'))) return;
             deviceStatusMap[deviceId] = {
                 ...previous,
                 name: previous.name || deviceStatus.deviceName || deviceId,
-                online: quality === 'good',
+                ...(nextOnline ? {} : { temp: '--', carbon: '--', running: false, alarm: false }),
+                online: nextOnline,
                 quality,
                 plcStatus: deviceStatus.status,
                 lastConnectedAt: deviceStatus.lastConnectedAt || previous.lastConnectedAt || null,
@@ -373,7 +449,7 @@ export function createDashboardDataStore(options = {}) {
                 lastError: deviceStatus.lastError || ''
             };
 
-            if (quality !== 'good' || !latestDeviceDataMap.has(deviceId)) {
+            if ((quality !== 'good' && deviceStatus.online !== true) || !latestDeviceDataMap.has(deviceId)) {
                 const cachedData = latestDeviceDataMap.get(deviceId);
                 const connectionData = cachedData
                     ? {
@@ -403,6 +479,8 @@ export function createDashboardDataStore(options = {}) {
     function cloneDataWithQuality(data, quality) {
         const next = {
             ...data,
+            ...(quality === 'bad' ? { communicationOnline: false, status: { ...(data?.status || {}), online: false } } : {}),
+            ...(quality !== 'good' && data?.alarmSummary ? { alarmSummary: { active: null, quality: 'unknown' } } : {}),
             quality: {}
         };
         Object.entries(data?.quality || {}).forEach(([groupName, group]) => {
@@ -431,7 +509,14 @@ export function createDashboardDataStore(options = {}) {
     }
 
     function hasRecentRealtimeFrame() {
-        return lastRealtimeFrameAt > 0 && Date.now() - lastRealtimeFrameAt <= staleMs.value * 2;
+        const now = Date.now();
+        if (lastSeenMap.size > 0) {
+            for (const [deviceId, lastSeen] of lastSeenMap.entries()) {
+                if (now - lastSeen <= deviceStaleMs(deviceId) * 2) return true;
+            }
+            return false;
+        }
+        return lastRealtimeFrameAt > 0 && now - lastRealtimeFrameAt <= staleMs.value * 2;
     }
 
     function recomputeMetricsFromRuntime() {
@@ -449,10 +534,7 @@ export function createDashboardDataStore(options = {}) {
         metrics.alarm_devices = alarms;
 
         if (!hasRecentRealtimeFrame() || metrics.online_devices === 0) {
-            metrics.current_output = 0;
-            metrics.daily_target = 0;
-            metrics.overall_oee = 0;
-            metrics.energy_consumption = 0;
+            Object.assign(metrics, unavailableMetrics);
         }
     }
 
@@ -460,7 +542,7 @@ export function createDashboardDataStore(options = {}) {
         const timestamp = Date.now();
         if (timestamp - lastTrendUpdateAt < trendUpdateIntervalMs) return;
         const temps = devices
-            .filter(d => getDeviceQuality(d) === 'good' && d.analog?.actual_temp != null && String(d.analog.actual_temp).trim() !== '')
+            .filter(d => validField(d, 'analog', 'actual_temp') != null && String(d.analog.actual_temp).trim() !== '')
             .map(d => Number(d.analog.actual_temp)).filter(Number.isFinite);
         if (!temps.length) return;
         lastTrendUpdateAt = timestamp;
@@ -470,17 +552,42 @@ export function createDashboardDataStore(options = {}) {
         trendPoints.value = points.slice(-8);
     }
 
+    function deviceStaleMs(deviceId) {
+        const cachedData = latestDeviceDataMap.get(deviceId);
+        let minPointWindow = Infinity;
+        for (const meta of Object.values(cachedData?.pointMeta || {})) {
+            const ttl = Number(meta?.ttlMs);
+            if (Number.isFinite(ttl) && ttl > 0) {
+                minPointWindow = Math.min(minPointWindow, ttl);
+                continue;
+            }
+            const interval = Number(meta?.sample_interval_ms);
+            if (Number.isFinite(interval) && interval > 0) {
+                minPointWindow = Math.min(minPointWindow, Math.max(6000, interval * 3));
+            }
+        }
+        return Number.isFinite(minPointWindow) ? Math.max(staleMs.value, minPointWindow) : staleMs.value;
+    }
+
     function checkStaleDevices() {
         const now = Date.now();
         Object.entries(deviceStatusMap).forEach(([deviceId, status]) => {
             const lastSeen = lastSeenMap.get(deviceId);
             if (!lastSeen) return;
+            const limit = deviceStaleMs(deviceId);
             const age = now - lastSeen;
-            if (age > staleMs.value) {
-                const nextQuality = age > staleMs.value * 2 ? 'bad' : 'stale';
-                if (status.quality !== nextQuality) {
+            if (age > limit) {
+                // Silence can downgrade health, never restore connectivity.
+                const nextOnline = status.online === true && age <= limit * 2;
+                const nextQuality = nextOnline ? 'stale' : 'bad';
+                if (status.quality !== nextQuality || status.online !== nextOnline
+                    || status.temp !== '--' || status.carbon !== '--' || status.running || status.alarm) {
                     status.quality = nextQuality;
-                    status.online = status.quality !== 'bad';
+                    status.online = nextOnline;
+                    status.temp = '--';
+                    status.carbon = '--';
+                    status.running = false;
+                    status.alarm = false;
                     const cachedData = latestDeviceDataMap.get(deviceId);
                     if (cachedData) {
                         const staleData = cloneDataWithQuality(cachedData, nextQuality);
@@ -510,8 +617,9 @@ export function createDashboardDataStore(options = {}) {
             const windowHours = clampNumber(eventQueryOptions.eventWindowHours, 0, 87600, 24);
             if (windowHours > 0) params.set('window_hours', String(windowHours));
             if (eventQueryOptions.eventType) params.set('event_type', eventQueryOptions.eventType);
-            const rows = await readJson(`${API_BASE}/platform/events?${params.toString()}`);
+            let rows = await readJson(`${API_BASE}/platform/events?${params.toString()}`);
             if (disposed || requestId !== eventsRequestId || !Array.isArray(rows)) return;
+            if (sourceMode) rows = rows.filter(row => (row.event_type && row.event_type !== 'alarm') || (row.source_mode === 'simulation') === (sourceMode === 'simulation'));
             const emptyMsg = windowHours > 0
                 ? `最近 ${windowHours} 小时暂无报警履历`
                 : '暂无报警履历';
@@ -535,10 +643,11 @@ export function createDashboardDataStore(options = {}) {
             return;
         }
         metricsInFlight = true;
+        const generation = collectionScopeGeneration;
         try {
             const data = await readJson(`${API_BASE}/platform/metrics/latest`);
-            if (disposed || !data || typeof data !== 'object' || Array.isArray(data)) return;
-            Object.assign(metrics, data);
+            if (disposed || generation !== collectionScopeGeneration || !data || typeof data !== 'object' || Array.isArray(data)) return;
+            Object.assign(metrics, unavailableMetrics, data);
             recomputeMetricsFromRuntime();
         } catch (e) {
             // 离线时用实时帧聚合兜底。
@@ -553,7 +662,10 @@ export function createDashboardDataStore(options = {}) {
         if (!payload) return '后端不可用';
         const failures = payload.readiness?.failures || [];
         if (payload.readiness?.displayReady) {
-            return String(payload.engine?.mode || '').toLowerCase() === 'simulation' ? '模拟数据正常' : '实时数据正常';
+            const mode = String(payload.engine?.mode || '').toLowerCase();
+            if (mode === 'external') return '外部接口模式';
+            if (mode === 'simulation') return '模拟数据正常';
+            return mode === 'integrated_plc' ? '等待现场采集状态' : '数据来源未确认';
         }
         if (failures.includes('unity')) return 'Unity 未连接';
         if (failures.includes('database')) return '数据库异常';
@@ -571,6 +683,8 @@ export function createDashboardDataStore(options = {}) {
             const payload = await readJson(`${API_BASE}/health`, { cache: 'no-store' });
             if (disposed || scopeGeneration !== collectionScopeGeneration) return;
             if (!payload) throw new Error('健康检查失败');
+            if ((sourceMode && payload.engine?.mode && payload.engine.mode !== sourceMode)
+                || (payload.engine?.plcStatus && !acceptsSource(payload.engine.plcStatus))) return;
             health.status = payload.status || 'unknown';
             health.readiness = payload.readiness || { status: 'unknown', displayReady: false, failures: ['backend'] };
             health.components = payload.components || {};
@@ -593,11 +707,22 @@ export function createDashboardDataStore(options = {}) {
         }
     }
 
-    function detachSocket(socket) {
-        socket.onopen = null;
-        socket.onmessage = null;
-        socket.onclose = null;
-        socket.onerror = null;
+    function releaseSocket() {
+        clearTimeout(connectionTimer);
+        connectionTimer = null;
+        const socket = wsClient;
+        wsClient = null;
+        if (!socket) return;
+        socket.onopen = socket.onmessage = socket.onclose = socket.onerror = null;
+        try { socket.close(); } catch { /* transport already closed */ }
+    }
+
+    function scheduleRecovery() {
+        releaseSocket();
+        wsConnected.value = false;
+        suspendMotionInputs();
+        plcStatusText.value = '连接断开，重连中...';
+        if (!disposed && !reconnectTimer) reconnectTimer = setTimeout(connect, 5000);
     }
 
     function finishReconnect(error, result) {
@@ -613,13 +738,8 @@ export function createDashboardDataStore(options = {}) {
         if (disposed) return Promise.reject(Object.assign(new Error('实时通道已销毁'), { code: 'CHANNEL_DISPOSED' }));
         if (manualReconnect) return manualReconnect.promise;
         if (reconnectTimer) clearTimeout(reconnectTimer);
-        if (connectionTimer) clearTimeout(connectionTimer);
-        reconnectTimer = connectionTimer = null;
-        if (wsClient) {
-            detachSocket(wsClient);
-            try { wsClient.close(); } catch { /* continue with a fresh socket */ }
-            wsClient = null;
-        }
+        reconnectTimer = null;
+        releaseSocket();
         wsConnected.value = false;
         suspendMotionInputs();
         plcStatusText.value = '正在重建实时通道...';
@@ -631,17 +751,7 @@ export function createDashboardDataStore(options = {}) {
             if (manualReconnect !== operation) return;
             const socket = operation.socket;
             finishReconnect(Object.assign(new Error('实时通道新握手超时'), { code: 'CHANNEL_HANDSHAKE_TIMEOUT' }));
-            if (socket && wsClient === socket) {
-                clearTimeout(connectionTimer);
-                connectionTimer = null;
-                detachSocket(socket);
-                try { socket.close(); } catch { /* already closed */ }
-                wsClient = null;
-                wsConnected.value = false;
-                suspendMotionInputs();
-                plcStatusText.value = '连接断开，重连中...';
-                reconnectTimer = setTimeout(() => connect(), 5000);
-            }
+            if (socket && wsClient === socket) scheduleRecovery();
         }, clampNumber(timeoutMs, 1000, 60000, 15000));
         connect();
         return promise;
@@ -651,6 +761,8 @@ export function createDashboardDataStore(options = {}) {
         if (disposed) return;
         activeDashboardChannels.add(channelControl);
         if (wsClient && wsClient.readyState < 2) return;
+        // A caller may replace a CLOSING socket before its close event arrives.
+        if (wsClient) releaseSocket();
         if (reconnectTimer) {
             clearTimeout(reconnectTimer);
             reconnectTimer = null;
@@ -661,17 +773,7 @@ export function createDashboardDataStore(options = {}) {
             if (manualReconnect && (!socket || manualReconnect.socket === socket)) {
                 finishReconnect(Object.assign(new Error('实时通道重连失败，未收到新握手'), { code: 'CHANNEL_RECONNECT_FAILED' }));
             }
-            clearTimeout(connectionTimer);
-            connectionTimer = null;
-            if (socket) {
-                detachSocket(socket);
-                try { socket.close(); } catch { /* failed connections can already be closed */ }
-            }
-            wsClient = null;
-            wsConnected.value = false;
-            suspendMotionInputs();
-            plcStatusText.value = '连接断开，重连中...';
-            reconnectTimer = setTimeout(() => connect(), 5000);
+            scheduleRecovery();
         };
 
         let socket;
@@ -709,6 +811,10 @@ export function createDashboardDataStore(options = {}) {
                 if (disposed || wsClient !== socket) return;
                 try {
                     const msg = JSON.parse(event.data);
+                    if (msg.type === 'configuration_changed' && msg.payload?.settings?.data_mode) {
+                        const scope = options.factoryScope?.() || getFactoryScope();
+                        if (!msg.payload.factoryId || scope === msg.payload.factoryId) changeSource(msg.payload.settings.data_mode, scope);
+                    }
                     if (msg.type === 'welcome' && manualReconnect?.socket === socket && socket.readyState === 1
                         && Number.isFinite(msg.payload?.timestamp) && msg.payload.timestamp > 0) {
                         finishReconnect(null, { success: true, handshakeAt: Date.now(), serverTimestamp: msg.payload.timestamp });
@@ -733,17 +839,9 @@ export function createDashboardDataStore(options = {}) {
                 }
             };
 
-            socket.onclose = () => {
-                if (disposed || wsClient !== socket) return;
-                retry(socket);
-            };
-
-            socket.onerror = () => {
-                if (disposed || wsClient !== socket) return;
-                wsConnected.value = false;
-                suspendMotionInputs();
-                if (manualReconnect?.socket === socket) retry(socket);
-            };
+            // Some hosts deliver only error. A later close is harmless because
+            // retry verifies ownership and detaches the retired handlers first.
+            socket.onclose = socket.onerror = () => retry(socket);
         }
 
         if (!staleTimer) {
@@ -757,6 +855,7 @@ export function createDashboardDataStore(options = {}) {
     }
 
     function dispose() {
+        if (disposed) return;
         disposed = true;
         activeDashboardChannels.delete(channelControl);
         finishReconnect(Object.assign(new Error('实时通道已销毁'), { code: 'CHANNEL_DISPOSED' }));
@@ -769,19 +868,15 @@ export function createDashboardDataStore(options = {}) {
         latestMotionDataMap.clear();
         onMessage = null;
         if (reconnectTimer) clearTimeout(reconnectTimer);
-        if (connectionTimer) clearTimeout(connectionTimer);
         if (staleTimer) clearInterval(staleTimer);
-        if (wsClient) {
-            wsClient.onopen = null;
-            wsClient.onmessage = null;
-            wsClient.onclose = null;
-            wsClient.onerror = null;
-            wsClient.close();
+        releaseSocket();
+        reconnectTimer = staleTimer = null;
+        configuredDeviceIds = null;
+        latestDeviceDataMap.clear();
+        lastSeenMap.clear();
+        for (const cache of [deviceDataMap, deviceStatusMap, selectedDeviceData]) {
+            for (const key of Object.keys(cache)) delete cache[key];
         }
-        reconnectTimer = null;
-        connectionTimer = null;
-        staleTimer = null;
-        wsClient = null;
     }
 
     return {
@@ -810,6 +905,7 @@ export function createDashboardDataStore(options = {}) {
         dispose,
         refreshEvents,
         refreshMetrics,
+        changeSource,
         refreshHealth
     };
 }

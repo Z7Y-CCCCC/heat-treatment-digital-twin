@@ -20,26 +20,30 @@ function runtimeFile(name) {
 }
 function dependencyRuntimePlan(source) {
     source = path.resolve(source);
-    const files = [], directories = ['.'], manifests = [];
+    const files = [], manifests = [];
     function walk(directory) {
         for (const item of fs.readdirSync(directory, { withFileTypes: true }).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) {
             const filename = path.join(directory, item.name), relative = normalize(path.relative(source, filename));
-            if (item.isDirectory()) { directories.push(relative); walk(filename); }
+            if (item.isDirectory()) walk(filename);
             else { files.push(relative); if (item.isFile() && item.name === 'package.json') manifests.push(relative); }
         }
     }
     walk(source);
-    const protectedEntries = [];
+    const exactEntries = new Set(), protectedEntries = [];
     for (const name of manifests) {
         const manifest = JSON.parse(fs.readFileSync(path.join(source, name), 'utf8').replace(/^\uFEFF/, ''));
         const prefix = path.posix.dirname(name);
         for (const target of entryTargets([manifest.main, manifest.bin, manifest.exports, manifest.browser])) {
             const resolved = path.posix.normalize(path.posix.join(prefix, target));
             if (resolved.startsWith('../') || path.posix.isAbsolute(resolved)) continue;
+            if (!resolved.includes('*')) {
+                exactEntries.add(resolved);
+                continue;
+            }
             protectedEntries.push(new RegExp('^' + resolved.split('*').map(piece => piece.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*') + '$'));
         }
     }
-    const retained = files.filter(name => runtimeFile(name) || protectedEntries.some(pattern => pattern.test(name)));
+    const retained = files.filter(name => runtimeFile(name) || exactEntries.has(name) || protectedEntries.some(pattern => pattern.test(name)));
     const allowed = new Set(['.', ...retained]);
     for (const name of retained) {
         let parent = path.posix.dirname(name);

@@ -41,8 +41,7 @@ module.exports = function createAdminConnectionsRouter(dependencies = {}) {
                     if (collectionAllowed && factoryId) {
                         const local = await db.get('SELECT value FROM factory_settings WHERE factory_id=? AND `key`=?', [factoryId, 'data_mode']);
                         const value = local?.value ?? (await db.get('SELECT value FROM settings WHERE `key`=?', ['data_mode']))?.value;
-                        configuredMode = !pluginInstalled && value !== 'simulation' ? 'external'
-                            : ['simulation', 'integrated_plc', 'external'].includes(value) ? value : 'simulation';
+                        configuredMode = require('../services/dataMode').resolveDataMode(value, pluginInstalled);
                     }
                 } catch (error) {
                     if (error.code === 'FACTORY_CONTEXT_NOT_FOUND') return res.status(404).json({ success: false, code: error.code, error: '所选工厂不存在' });

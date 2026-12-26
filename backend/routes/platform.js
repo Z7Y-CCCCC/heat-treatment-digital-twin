@@ -3,7 +3,6 @@ const router = express.Router();
 const { getDb, getDbStatus } = require('../db/database');
 const { alarmEventDetails } = require('../services/pointAlarm');
 const {
-    releasePayload,
     sortReleasesNewestFirst,
     loadDraftDocument,
     loadDesignerState,
@@ -61,8 +60,10 @@ function formatSqlDateTime(date) {
     ].join(':');
 }
 
+const { liveMetrics, eventScopeSql } = require('../services/dataMode');
 function publicEvents(rows) {
-    rows = rows.map(row => ({ ...row, ...alarmEventDetails(row) }));
+    rows = rows.map(row => ({ ...row, ...alarmEventDetails(row),
+        ...(row.collector_event_id?.startsWith('sim:') ? { source_mode: 'simulation' } : {}) }));
     if (getDbStatus().type !== 'sqlite') return rows;
     return rows.map(row => {
         const value = row.occurred_at;
@@ -98,8 +99,8 @@ async function loadPlatformSnapshot(factoryId) {
     const assets = await db.all('SELECT * FROM models ORDER BY created_at DESC');
     const deviceTemplates = await db.all('SELECT * FROM device_templates ORDER BY created_at ASC');
     const datapointTemplates = await db.all('SELECT * FROM datapoint_templates ORDER BY device_template_id, sort_order ASC');
-    const recentEvents = publicEvents(await db.all('SELECT * FROM event_logs WHERE factory_id = ? ORDER BY occurred_at DESC, id DESC LIMIT 20', [factoryId]));
-    const latestMetrics = await db.get('SELECT * FROM metric_snapshots WHERE factory_id = ? ORDER BY snapshot_time DESC, id DESC LIMIT 1', [factoryId]);
+    const recentEvents = publicEvents(await db.all(`SELECT * FROM event_logs WHERE factory_id = ? AND ${eventScopeSql(factoryId)} ORDER BY occurred_at DESC, id DESC LIMIT 20`, [factoryId]));
+    const latestMetrics = liveMetrics(factoryId);
 
     return {
         projects,
@@ -419,7 +420,8 @@ router.get('/events', async (req, res) => {
         const eventType = String(req.query.event_type || req.query.eventType || '').trim();
         const level = String(req.query.level || '').trim();
 
-        const where = ['factory_id = ?'];
+        res.setHeader('Cache-Control', 'no-store');
+        const where = ['factory_id = ?', eventScopeSql(req.factoryId)];
         const params = [req.factoryId];
         if (windowHours > 0) {
             where.push('occurred_at >= ?');
@@ -444,8 +446,8 @@ router.get('/events', async (req, res) => {
 
 router.get('/metrics/latest', async (req, res) => {
     try {
-        const db = await getDb();
-        const metrics = await db.get('SELECT * FROM metric_snapshots WHERE factory_id = ? ORDER BY snapshot_time DESC, id DESC LIMIT 1', [req.factoryId]);
+        res.setHeader('Cache-Control', 'no-store');
+        const metrics = liveMetrics(req.factoryId);
         res.json(metrics || {});
     } catch (e) {
         res.status(500).json({ error: e.message });

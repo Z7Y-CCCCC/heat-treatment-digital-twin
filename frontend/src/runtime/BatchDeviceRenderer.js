@@ -1,10 +1,11 @@
+import { retainSceneResources } from './sceneResources.js';
 import * as THREE from 'three';
 import { CSS2DObject } from 'three/examples/jsm/renderers/CSS2DRenderer.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { clone as cloneObject3D } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { loadGltf, resolveBackendAssetUrl } from '../three/ModelFactory.js';
 import { resolveDeviceQuality } from './DeviceRenderer.js';
-import { ensureConnectionBadge3D, setConnectionBadge3D } from './ConnectionBadge3D.js';
+import { disposeConnectionBadge3D, ensureConnectionBadge3D, setConnectionBadge3D } from './ConnectionBadge3D.js';
 import { layoutEditorMaterial } from './layoutEditorAppearance.js';
 import { buildDeviceLabelMarkup, updateDeviceLabelElements, applyDeviceLabelStyle } from './uiConfig.js';
 import {
@@ -528,6 +529,7 @@ class BatchedDeviceProxy extends THREE.Group {
         this.animatedPathMap = animated.pathMap;
         this.animatedMaterials = animated.materials;
         this.add(this.animatedRoot);
+        this.releaseAnimatedResources = retainSceneResources(this.animatedRoot);
         this.preparePartBindings();
     }
 
@@ -668,7 +670,10 @@ class BatchedDeviceProxy extends THREE.Group {
     }
 
     dispose() {
-        this.animatedMaterials.forEach(material => material.dispose());
+        if (this.disposed) return;
+        this.disposed = true;
+        disposeConnectionBadge3D(this);
+        this.releaseAnimatedResources?.();
         this.animatedMaterials.clear();
     }
 }
@@ -759,9 +764,9 @@ class DeviceBatchRenderer extends THREE.Group {
             );
             this.contactShadowMesh = shadow.mesh;
             if (this.hasMirroredInstances) this.contactShadowMesh.scale.x = -1;
-            this.contactShadowTexture = shadow.texture;
             this.add(this.contactShadowMesh);
         }
+        this.releaseResources = retainSceneResources(this);
     }
 
     createStatusLights(count) {
@@ -948,19 +953,9 @@ class DeviceBatchRenderer extends THREE.Group {
     }
 
     dispose() {
-        this.instancedMeshes.forEach(mesh => {
-            mesh.geometry.dispose();
-            mesh.material.dispose();
-        });
-        if (this.statusLightMesh) {
-            this.statusLightMesh.geometry.dispose();
-            this.statusLightMesh.material.dispose();
-        }
-        if (this.contactShadowMesh) {
-            this.contactShadowMesh.geometry.dispose();
-            this.contactShadowMesh.material.dispose();
-            this.contactShadowTexture?.dispose?.();
-        }
+        if (this.disposed) return;
+        this.disposed = true;
+        this.releaseResources();
         this.proxies.forEach(proxy => proxy?.dispose?.());
     }
 }

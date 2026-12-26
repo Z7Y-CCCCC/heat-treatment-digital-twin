@@ -12,7 +12,7 @@ test('one-hour raw history can be bounded for drawing without dropping the time 
 test('history client queries the current factory/device, rejects cross-scope responses and discards late answers',async()=>{
   const calls=[],now=Date.now(),scope={factoryId:'f',deviceId:'a',pointId:'1',sourceMode:'simulation'};
   const client=createPointHistoryClient((url,options)=>new Promise(resolve=>calls.push({url,options,resolve})));
-  const result=(device='a')=>({ok:true,json:async()=>({factoryId:'f',deviceId:device,pointId:'1',rows:[{timestamp:now-3500000,value:0,quality:'good'}]})});
+  const result=(device='a',sourceMode='simulation')=>({ok:true,json:async()=>({factoryId:'f',deviceId:device,sourceMode,pointId:'1',rows:[{timestamp:now-3500000,value:0,quality:'good'}]})});
   try{
     const old=client.read(scope,{windowSeconds:3600,now});const current=client.read({...scope,deviceId:'b'},{windowSeconds:3600,now});
     assert.equal(calls[0].options.signal.aborted,true);assert.equal(calls[1].options.headers['X-Factory-Id'],'f');assert.match(calls[1].url,/device_id=b/);
@@ -20,5 +20,7 @@ test('history client queries the current factory/device, rejects cross-scope res
     calls[1].resolve(result('b'));assert.equal((await current).rows[0].value,0);
     calls[0].resolve(result());assert.equal(await old,null);
     const wrong=client.read(scope,{now});calls[2].resolve(result('OTHER'));await assert.rejects(wrong,/范围无效/);
+    const wrongMode=client.read(scope,{now});calls[3].resolve(result('a','integrated_plc'));await assert.rejects(wrongMode,/来源范围无效/);
+    const missingMode=client.read(scope,{now});calls[4].resolve(result('a',null));await assert.rejects(missingMode,/来源范围无效/);
   }finally{client.dispose();}
 })

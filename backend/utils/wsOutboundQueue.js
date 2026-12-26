@@ -77,6 +77,33 @@ function mergeRealtime(previous, next) {
     return { ...next, payload: { ...previous.payload, ...next.payload, devices: [...devices.values()] } };
 }
 
+function wireEntry(message, text = JSON.stringify(message)) {
+    const kind = message.type === 'realtime_frame' && !message.payload.devices.some(d => hasFault(d.quality) || hasMotionFault(d.motionInputs))
+        ? message.payload.devices.every(d => d.motionInputOnly === true) ? 'motion-input' : 'realtime'
+        : message.type === 'scene_projection' ? 'projection'
+            : message.type === 'inspection_hover_changed' ? 'hover'
+                : message.type === 'device_hover_changed' ? 'device-hover' : 'reliable';
+    return { message, text, size: Buffer.byteLength(text), kind };
+}
+
+// One synchronous fan-out only. The cache is never stored on a queue entry.
+// Only peers with the exact same previous snapshot can share a merged patch.
+function prepareBroadcast(message) {
+    return { entry: wireEntry(message), merges: new WeakMap() };
+}
+
+function mergeTail(tail, entry, cache) {
+    if (cache?.has(tail)) return cache.get(tail);
+    let merged = null;
+    if (!hasMotionBoundary(tail.message, entry.message)) {
+        const message = mergeRealtime(tail.message, entry.message);
+        const text = JSON.stringify(message);
+        merged = { message, text, size: Buffer.byteLength(text), kind: entry.kind };
+    }
+    cache?.set(tail, merged);
+    return merged;
+}
+
 class WsOutboundQueue {
     constructor(socket, options = {}) {
         this.socket = socket; this.options = { ...defaults, ...options };
@@ -84,21 +111,13 @@ class WsOutboundQueue {
         this.closed = false; this.timer = null; this.startedAt = 0;
         this.stats = { accepted: 0, sent: 0, merged: 0, errors: 0, overflows: 0 };
     }
-    enqueue(message, serialized) {
+    enqueue(message, serialized, broadcast) {
         if (this.closed || this.socket.readyState !== 1) return false;
         try {
-            // Broadcasts share their immutable wire snapshot across healthy peers;
-            // only a slow peer's merged patch requires additional serialization.
-            const text = serialized === undefined ? JSON.stringify(message) : serialized;
-            const size = Buffer.byteLength(text);
-            if (size > this.options.maxMessageBytes) return this.fail('message size limit', true);
-            const kind = message.type === 'realtime_frame' && !message.payload.devices.some(d => hasFault(d.quality) || hasMotionFault(d.motionInputs))
-                ? message.payload.devices.every(d => d.motionInputOnly === true) ? 'motion-input' : 'realtime'
-                : message.type === 'scene_projection' ? 'projection'
-                    : message.type === 'inspection_hover_changed' ? 'hover'
-                        : message.type === 'device_hover_changed' ? 'device-hover' : 'reliable';
+            const incoming = broadcast?.entry ?? wireEntry(message, serialized);
+            if (incoming.size > this.options.maxMessageBytes) return this.fail('message size limit', true);
+            const { kind } = incoming;
             const tail = this.queue[this.queue.length - 1];
-            let entry = { message, text, size, kind };
             // Hover/projection are disposable display snapshots. Adjacent-only
             // replacement accumulates obsolete cursor positions whenever those
             // streams interleave with telemetry. Retain one latest snapshot of
@@ -113,13 +132,10 @@ class WsOutboundQueue {
                 if (this.queue[index].kind === kind) { obsoleteIndex = index; break; }
             }
             // Reliable entries are barriers: never move a patch across a control/fault event.
-            const replacing = !latestSnapshot && kind !== 'reliable' && tail?.kind === kind
-                && (!['realtime', 'motion-input'].includes(kind) || !hasMotionBoundary(tail.message, message));
-            if (replacing) {
-                const merged = ['realtime','motion-input'].includes(kind) ? mergeRealtime(tail.message, message) : message;
-                const mergedText = JSON.stringify(merged);
-                entry = { message: merged, text: mergedText, size: Buffer.byteLength(mergedText), kind };
-            }
+            const merged = !latestSnapshot && kind !== 'reliable' && tail?.kind === kind
+                ? mergeTail(tail, incoming, broadcast?.merges) : null;
+            const replacing = !!merged;
+            const entry = merged ?? incoming;
             const obsolete = replacing ? tail : obsoleteIndex >= 0 ? this.queue[obsoleteIndex] : null;
             const bytes = this.bytes - (obsolete?.size || 0) + entry.size;
             if (entry.size > this.options.maxMessageBytes || bytes + this.inflightBytes + this.socket.bufferedAmount > this.options.maxBytes
@@ -175,4 +191,4 @@ class WsOutboundQueue {
         this.queue.length = 0; this.bytes = 0; this.inflightBytes = 0; this.inflight = false;
     }
 }
-module.exports = { WsOutboundQueue, mergeRealtime, hasMotionBoundary, defaults };
+module.exports = { WsOutboundQueue, prepareBroadcast, mergeRealtime, hasMotionBoundary, defaults };

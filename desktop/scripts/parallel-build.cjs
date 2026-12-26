@@ -8,6 +8,7 @@ const { spawn } = require('node:child_process');
 function buildTasks(project) {
   const tasks = ['frontend', 'admin-host', 'collector-service', 'collector-center'].map(name => ({
     name: `build:${name}`, command: process.execPath,
+    collector: name === 'collector-service' || name === 'collector-center',
     args: [path.join(project, 'desktop/scripts', name === 'admin-host' ? 'build-native-admin-host.cjs' : `build-${name}.cjs`)], cwd: project
   }));
   tasks.splice(2, 0, { name: 'prepare:resources', dependsOn: ['build:admin-host'], command: process.execPath,
@@ -68,7 +69,17 @@ async function runBuildTasks(tasks, { directory, concurrency = 2, env = process.
       log.once('open', () => {
         if (finishing) return;
         try {
-          child = spawnProcess(task.command, task.args, { cwd: task.cwd, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+          // The collector compilers write to their own cache, never the unique
+          // display staging directory. Keep the path out of the actual child
+          // environment, so the full environment fingerprint remains truthful.
+          let childEnv = env;
+          if (task.collector) {
+            childEnv = { ...env };
+            for (const key of Object.keys(childEnv)) {
+              if (key.toUpperCase() === 'DESKTOP_RESOURCES_DIR') delete childEnv[key];
+            }
+          }
+          child = spawnProcess(task.command, task.args, { cwd: task.cwd, env: childEnv, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
         } catch (error) { launchError = error.message; failed = true; finish(-1); return; }
         child.stdout.pipe(log, { end: false }); child.stderr.pipe(log, { end: false });
         child.once('error', error => { launchError = error.message; failed = true; });

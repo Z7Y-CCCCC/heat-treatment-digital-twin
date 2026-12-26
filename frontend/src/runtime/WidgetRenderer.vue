@@ -1,8 +1,8 @@
 <script setup>
-import { computed, inject, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, inject, nextTick, onUnmounted, ref, watch } from 'vue'
 import HudMetricRing from './HudMetricRing.vue'
 import { realtimeChartOption } from './realtimeChartPolicy.js'
-import * as echarts from 'echarts'
+import * as echarts from './dashboardEcharts.js'
 import { playbackSelection,normalizePlayback,isDeviceBinding,devicePoint } from '../../../shared/widgetPlayback.mjs'
 import { bindingForDevice } from '../../../shared/widgetBindingWorkflow.mjs'
 import { parameterValue } from '../../../shared/dashboardParameters.mjs'
@@ -58,7 +58,6 @@ const pointerHovered = ref(false)
 const chartRef = ref(null)
 const localTrend = ref([])
 const localHistories=new Map()
-const historyKey=()=>`${props.runtimeContext.factoryId || ''}:${playback.value.device?.id || ''}:${props.runtimeContext.partId || ''}:${/^map(?:\.|$)/.test(dataBinding.value.path || '') ? props.mapData.code || props.runtimeContext.viewId || '' : ''}:${dataBinding.value.pointKey || dataBinding.value.pointId || dataBinding.value.path || ''}:${pointRecord.value?.sourceMode || ''}`
 let chart = null
 let lastChartSignature = ''
 let chartResizeObserver = null
@@ -99,8 +98,9 @@ const usesHudChartAppearance = computed(() => isHudModule.value || !!surfacePres
 const isTrend = computed(() => ['trend', 'hud_chart_dock'].includes(type.value))
 
 const progressPercent = computed(() => {
-  const target = Number(props.metrics.daily_target || props.metrics.dailyTarget || 1)
-  const output = Number(props.metrics.current_output || props.metrics.currentOutput || 0)
+  const target = numericValue(props.metrics.daily_target ?? props.metrics.dailyTarget)
+  const output = numericValue(props.metrics.current_output ?? props.metrics.currentOutput)
+  if (target === null || target <= 0 || output === null) return null
   return Math.max(0, Math.min(100, target ? (output / target) * 100 : 0)).toFixed(1)
 })
 
@@ -480,6 +480,13 @@ const shellStyle = computed(() => {
   }
 })
 
+// Explicit null from the runtime disables an unconfigured business metric.
+// A missing field in a generic renderer still gets its normal placeholder.
+function pendingBusinessPath(path) {
+  if (path === 'metrics.progress_percent') return props.metrics.current_output === null || props.metrics.daily_target === null
+  const field = /^metrics\.(current_output|daily_target|overall_oee|energy_consumption)$/.exec(path)?.[1]
+  return !!field && props.metrics[field] === null
+}
 const metricItems = computed(() => {
   const items = effectiveMetricItems(content.value)
   const configured=content.value.usePartPoints ? [...items,...(sampledDevice.value.part?.points || []).slice(0,6).map((point,index)=>({label:point.label || point.name || point.id,path:`selectedPart.points.${index}.value`,unitPath:`selectedPart.points.${index}.unit`}))] : items
@@ -492,6 +499,8 @@ const metricItems = computed(() => {
     const dynamicLabel = item.labelPath ? runtimeValue(item.labelPath) : undefined
     const dynamicUnit = item.unitPath || source?.unitPath ? runtimeValue(item.unitPath || source.unitPath) : source?.unit
     const hasValue = rawValue !== undefined && rawValue !== null && rawValue !== ''
+    if (!hasValue && (source ? source.mode === 'runtime' && pendingBusinessPath(source.path)
+        : metricValueSource(item) === 'field' && pendingBusinessPath(item.path))) return null
     const decimals = Number(item.decimals)
     const formattedValue = hasValue && typeof rawValue === 'number' && Number.isFinite(decimals)
       ? rawValue.toLocaleString(undefined, { minimumFractionDigits: boundedDecimals(decimals), maximumFractionDigits: boundedDecimals(decimals) })
@@ -503,7 +512,7 @@ const metricItems = computed(() => {
         : `${formattedValue}${dynamicUnit ?? item.unit ?? ''}`,
       hasValue
     }
-  }).filter(item => content.value.hideEmptyItems !== true || item.hasValue)
+  }).filter(item => item && (content.value.hideEmptyItems !== true || item.hasValue))
 })
 
 const eventRows = computed(() => {
@@ -641,7 +650,8 @@ const deviceRows = computed(() => allDeviceRows.value
 // An unknown measurement stays unknown: do not draw an invented zero or a
 // healthy-looking state while a source is disconnected or still loading.
 const hudRingValue = computed(() => content.value.useBoundRing ? boundQuality.value==='good' ? numericValue(boundValue.value) : null : numericValue(getWidgetValue(content.value.chartPath || 'metrics.overall_oee')))
-const hudRingPercent = computed(() => Math.max(0, Math.min(100, hudRingValue.value ?? 0)))
+const hiddenBusinessRing = computed(() => !content.value.useBoundRing && hudRingValue.value === null &&
+  pendingBusinessPath(content.value.chartPath || 'metrics.overall_oee'))
 const usesSharedMetricRing = computed(() => !!surfacePresentation.value.skin && (
   type.value === 'metrics' && content.value.layout !== 'list'
   || type.value === 'trend' && content.value.chartType === 'gauge' && displayUnit.value === '%'
@@ -795,7 +805,7 @@ function presentChart(option) {
 const chartSignature=computed(()=>{
   // Do not traverse whole metrics/events/business snapshots for every card.
   // A chart subscribes only to the values that enter its actual option.
-  if (usesSharedMetricRing.value || !isTrend.value && type.value!=='metrics' || type.value==='metrics' && content.value.layout==='list') return ''
+  if (usesSharedMetricRing.value || !isTrend.value && type.value!=='metrics' || type.value==='metrics' && (content.value.layout==='list' || hiddenBusinessRing.value)) return ''
   return JSON.stringify([type.value,overlayMode.value,props.preview,content.value,widgetStyle.value,boundQuality.value,displayUnit.value,activeCondition.value?.color,
     scopedDeviceBinding.value?sampledDevice.value.id:'',isTrend.value?chartSeries.value:hudRingValue.value,
     isTrend.value && content.value.chartType === 'gauge' ? gaugeReading.value : null])
@@ -910,24 +920,48 @@ function triggerEvents(trigger, domEvent) {
   widgetEvents.value.filter(event => (event.trigger || 'click') === trigger).forEach(event => emit('action', { event, widget: props.widget, domEvent }))
 }
 
+// A sample update must not invalidate the history request for the same series.
+const historyKey = computed(() => {
+  if (!localHistoryEnabled.value) return ''
+  const binding = dataBinding.value
+  const mapScope = /^map(?:\.|$)/.test(binding.path || '') ? props.mapData.code || props.runtimeContext.viewId : ''
+  return JSON.stringify([props.runtimeContext.factoryId, playback.value.device?.id || binding.deviceId || binding.device_id,
+    props.runtimeContext.partId, mapScope, binding.mode, binding.pointKey, binding.path,
+    pointRecord.value?.id ?? binding.pointId ?? binding.point_id, pointRecord.value?.sourceMode])
+})
+
+function rememberTrend(key, rows) {
+  localHistories.delete(key)
+  if (localHistories.size >= 32) localHistories.delete(localHistories.keys().next().value)
+  localHistories.set(key, rows)
+  localTrend.value = rows
+}
+
 async function loadStoredHistory(){
-  clearTimeout(historyLoadTimer);const version=++historyGeneration,key=historyKey()
-  const pointId=pointRecord.value?.id,deviceId=playback.value.device?.id || dataBinding.value.deviceId,factoryId=props.runtimeContext.factoryId
-  if(!localHistoryEnabled.value || !pointId || !deviceId || !factoryId || !props.dataReady){historyClient.cancel();return}
+  clearTimeout(historyLoadTimer);const version=++historyGeneration,key=historyKey.value
+  const pointId=pointRecord.value?.id,deviceId=playback.value.device?.id || dataBinding.value.deviceId || dataBinding.value.device_id,factoryId=props.runtimeContext.factoryId
+  if (!key || !pointId || !deviceId || !factoryId || !props.dataReady || pointRecord.value?.sourceMode === 'external') {
+    historyClient.cancel()
+    return
+  }
   const seconds=trendWindowSeconds(content.value.timeWindowSeconds),limit=content.value.historyLength || 2000,now=Date.now()
   try{
     const result=await historyClient.read({factoryId,deviceId,pointId,sourceMode:pointRecord.value?.sourceMode},{windowSeconds:seconds,limit,now})
-    if(!result || widgetDisposed || version!==historyGeneration || key!==historyKey())return
+    if(!result || widgetDisposed || version!==historyGeneration || key!==historyKey.value)return
     const merged=new Map(result.rows.map(row=>[row.timestamp,row]))
     for(const row of localHistories.get(key)||[])if(row.timestamp>=now-seconds*1000)merged.set(row.timestamp,row)
     const rows=compactTrendRows([...merged.values()].sort((a,b)=>a.timestamp-b.timestamp),limit)
-    if(!localHistories.has(key) && localHistories.size>=32)localHistories.delete(localHistories.keys().next().value)
-    localHistories.set(key,rows);localTrend.value=rows
+    rememberTrend(key, rows)
     historyLoadError.value=result.storage?.status==='error'?result.storage.stage==='journal'?'历史写盘失败，请检查磁盘；部分采样尚未安全保存':'历史入库异常；采样在本机可靠队列中待重试':''
   }catch(error){if(!widgetDisposed && version===historyGeneration)historyLoadError.value='历史读取失败，当前仅显示已收到的实时数据'}
   finally{if(!widgetDisposed && version===historyGeneration){historyLoadTimer=setTimeout(loadStoredHistory,15000);historyLoadTimer?.unref?.()}}
 }
-watch(()=>[historyKey(),pointRecord.value?.id,content.value.timeWindowSeconds,props.dataReady],()=>{historyClient.cancel();historyLoadError.value='';void loadStoredHistory()},{immediate:true})
+watch(historyKey, key => { localTrend.value = localHistories.get(key) || [] }, { flush: 'sync' })
+watch([historyKey, () => localHistoryEnabled.value && pointRecord.value?.id,
+  () => content.value.timeWindowSeconds, () => content.value.historyLength, () => props.dataReady], () => {
+  historyLoadError.value = ''
+  void loadStoredHistory()
+}, { immediate: true })
 
 watch(() => localHistoryEnabled.value ? [boundValue.value,historyClock.value] : null, sample => {
   if (!sample) return
@@ -936,38 +970,39 @@ watch(() => localHistoryEnabled.value ? [boundValue.value,historyClock.value] : 
   const sourceTime=pointRecord.value?.lastReadAt || pointRecord.value?.timestamp || sampledDevice.value.reading?.timestamp || (/^map(?:\.|$)/.test(dataBinding.value.path || '') ? props.mapData.timestamp : null)
   const now = boundQuality.value !== 'good' ? historyClock.value : typeof sourceTime === 'string' ? Date.parse(sourceTime) : Number(sourceTime || historyClock.value)
   if(number===null && !localTrend.value.length)return
-  const key=historyKey();if(!localHistories.has(key) && localHistories.size>=32)localHistories.delete(localHistories.keys().next().value)
+  const key = historyKey.value
   const rows=appendTrendSample(localHistories.get(key)||[],{timestamp:now,value:number,quality:boundQuality.value},{limit:content.value.historyLength || 120,windowSeconds:content.value.timeWindowSeconds || 600})
-  localHistories.set(key,rows);localTrend.value=rows
+  rememberTrend(key, rows)
 })
 
-watch(() => [dataBinding.value.mode, dataBinding.value.deviceId || dataBinding.value.device_id, dataBinding.value.pointId || dataBinding.value.point_id, dataBinding.value.path,playback.value.device?.id,props.runtimeContext.factoryId,props.runtimeContext.partId,props.mapData.code], () => { localTrend.value = localHistories.get(historyKey()) || [] },{flush:'sync'})
+function releaseChart() {
+  window.removeEventListener('resize', resizeChart)
+  chartResizeObserver?.disconnect()
+  chartResizeObserver = null
+  disposeChart()
+}
 
 watch(chartRef, element => {
-  disposeChart()
-  chartResizeObserver?.disconnect()
-  if (element) chartResizeObserver?.observe(element)
+  releaseChart()
+  if (!element || widgetDisposed) return
+  if (typeof ResizeObserver !== 'undefined') {
+    chartResizeObserver = new ResizeObserver(resizeChart)
+    chartResizeObserver.observe(element)
+  }
+  window.addEventListener('resize', resizeChart)
   nextTick(renderChart)
 })
 
 watch(chartSignature,renderChart,{flush:'post'})
 
-onMounted(() => {
-  if (typeof ResizeObserver !== 'undefined') {
-    chartResizeObserver = new ResizeObserver(resizeChart)
-    if (chartRef.value) chartResizeObserver.observe(chartRef.value)
-  }
-  nextTick(renderChart)
-  window.addEventListener('resize', resizeChart)
-})
 onUnmounted(() => {
   widgetDisposed = true
-    ++historyGeneration;clearTimeout(historyLoadTimer);historyClient.dispose()
+  ++historyGeneration
+  clearTimeout(historyLoadTimer)
+  historyClient.dispose()
+  localHistories.clear()
   if(!props.runtimeContext.tooltipScope)playbackController.remove(props.widget)
-  window.removeEventListener('resize', resizeChart)
-  chartResizeObserver?.disconnect()
-  chartResizeObserver = null
-  disposeChart()
+  releaseChart()
 })
 </script>
 
@@ -1036,8 +1071,8 @@ onUnmounted(() => {
     <div v-if="bindingUnavailable" class="widget-binding-notice" role="status" aria-live="polite">{{ bindingUnavailable }}</div>
 
     <template v-if="type === 'hud_kpi_panel'">
-      <div class="hud-module-kpis" :class="{ 'without-ring': content.showRing === false }">
-        <HudMetricRing v-if="content.showRing !== false" :value="hudRingValue" :label="hudCopy.chartLabel" />
+      <div class="hud-module-kpis" :class="{ 'without-ring': content.showRing === false || hiddenBusinessRing }">
+        <HudMetricRing v-if="content.showRing !== false && !hiddenBusinessRing" :value="hudRingValue" :label="hudCopy.chartLabel" />
         <dl class="hud-module-stat-list"><div v-for="(item,index) in metricItems" :key="index"><dt><i :class="`stat-dot-${index % 3}`"></i>{{ item.label }}</dt><dd>{{ item.value }}</dd></div></dl>
       </div>
       <p v-if="hudCopy.note" class="hud-module-note">{{ hudCopy.note }}</p>
@@ -1086,7 +1121,7 @@ onUnmounted(() => {
     </template>
 
     <template v-else-if="type === 'metrics'">
-      <div class="metrics-layout" :class="{ 'list-only': content.layout === 'list' }"><HudMetricRing v-if="usesSharedMetricRing" :value="sharedMetricRingValue" :label="content.chartLabel ?? 'OEE'" /><div v-else-if="content.layout !== 'list'" ref="chartRef" class="widget-chart"></div><div class="metric-list"><div v-for="item in metricItems" :key="item.label" class="metric-row"><span>{{ item.label }}</span><strong>{{ item.value }}</strong></div><p v-if="!metricItems.length" class="metric-empty">{{ content.emptyText ?? '暂无指标数据' }}</p></div></div>
+      <div class="metrics-layout" :class="{ 'list-only': content.layout === 'list' || hiddenBusinessRing }"><HudMetricRing v-if="usesSharedMetricRing && !hiddenBusinessRing" :value="sharedMetricRingValue" :label="content.chartLabel ?? 'OEE'" /><div v-else-if="content.layout !== 'list' && !hiddenBusinessRing" ref="chartRef" class="widget-chart"></div><div class="metric-list"><div v-for="item in metricItems" :key="item.label" class="metric-row"><span>{{ item.label }}</span><strong>{{ item.value }}</strong></div><p v-if="!metricItems.length" class="metric-empty">{{ content.emptyText ?? '暂无指标数据' }}</p></div></div>
     </template>
 
     <template v-else-if="type === 'trend'">

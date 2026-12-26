@@ -69,10 +69,7 @@ const factoryVoice = createFactoryVoiceController({ onPlaybackError: error => co
 const unlockFactoryVoice = () => factoryVoice.unlock()
 let previousDocumentBackground = ''
 let previousBodyBackground = ''
-let databaseRequestSeq = 0
-let externalValueContext = ''
 let businessRequestSeq = 0
-let databaseInFlight = false
 let businessInFlight = false
 const selectedWidgetId = ref('')
 const hostConnected = ref(false)
@@ -95,7 +92,6 @@ const parentReturnBusy = ref(false)
 const childNavigationEntered = ref(false)
 const inspectionCommandError = ref('')
 let inspectionProgressTimer = null
-let pendingInspectionProgress = null
 const databaseValues = reactive({})
 const businessData = reactive({
     status: 'idle',
@@ -122,6 +118,7 @@ const groupVisibility = reactive({})
 const widgetVisibility = reactive({})
 
 const dataStore = createDashboardDataStore({
+    factoryScope: () => config.factoryId,
     metricsRefreshIntervalMs: 5000,
     eventsRefreshIntervalMs: 5000,
     trendUpdateIntervalMs: 3000
@@ -398,10 +395,12 @@ function getByPath(source, path) {
 }
 
 const pointIndex = createPointValueIndex(reactive)
+watch(playbackNow, now => pointIndex.expire(now))
 const pointIndexDevices = computed(() => (getWorkshops() || []).flatMap(workshop => [
     ...(workshop.devices || []), ...(workshop.lines || []).flatMap(line => line.devices || [])
 ]).map(device => ({ id: device.id, points: device.dataPoints || [], revision: JSON.stringify(device.dataPoints || []) })))
 watch(() => pointIndexDevices.value.map(device => ({ ...device, frame: dataStore.deviceDataMap[device.id],
+    receivedAt: dataStore.deviceStatusMap[device.id]?.lastSeen,
     quality: dataStore.deviceStatusMap[device.id]?.quality || 'bad' })), rows => pointIndex.update(rows), { immediate: true })
 const pointValues = computed(() => pointIndex.records)
 
@@ -498,23 +497,6 @@ async function sendInspectionCommand(inspection) {
 }
 
 const shellTransparency = useShellTransparency({ context:runtimeContext, connected:() => hostConnected.value, send:sendInspectionCommand })
-
-function handleInspectionCommand(command) {
-    if (command.command !== 'progress') {
-        clearTimeout(inspectionProgressTimer)
-        inspectionProgressTimer = null
-        pendingInspectionProgress = null
-        return sendInspectionCommand(command)
-    }
-    pendingInspectionProgress = command
-    if (inspectionProgressTimer) return
-    inspectionProgressTimer = setTimeout(() => {
-        inspectionProgressTimer = null
-        const next = pendingInspectionProgress
-        pendingInspectionProgress = null
-        if (next) sendInspectionCommand(next)
-    }, 60)
-}
 
 function runtimeValueForWidget(widget) {
     const binding = widget?.data || widget?.binding || {}
@@ -671,6 +653,7 @@ function selectWidget(widgetId) {
 }
 
 function registerConfiguredDevices() {
+    dataStore.changeSource?.(config.settings?.data_mode, config.factoryId)
     dataStore.syncDevices((getWorkshops() || []).flatMap(workshop => [
         ...(workshop.devices || []),
         ...(workshop.lines || []).flatMap(line => line.devices || [])

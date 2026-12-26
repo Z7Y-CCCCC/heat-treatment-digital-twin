@@ -5,9 +5,10 @@ import ModelPartActionList from './admin/components/ModelPartActionList.vue'
 import { ref, reactive, onMounted, onUnmounted, onActivated, onDeactivated, computed, watch, nextTick } from 'vue'
 import * as THREE from 'three'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
+import { disposeSceneObject } from '../runtime/sceneResources.js'
+import { createRenderLoop } from '../runtime/renderLoop.js'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { adminApi } from '../config/factoryConfig.js'
-import { API_BASE } from '../runtime/backendEndpoint.js'
 import { SceneRuntime } from '../runtime/SceneRuntime.js'
 import { WorkshopTransformControls } from '../three/WorkshopTransformControls.js'
 import { fitCameraBox } from '../utils/cameraBoxFit.js'
@@ -37,12 +38,10 @@ import DataSourceWorkspace from './admin/components/DataSourceWorkspace.vue'
 import DataCenterWorkspace from './admin/components/DataCenterWorkspace.vue'
 import FactoryCollectionSettings from './admin/components/FactoryCollectionSettings.vue'
 import CollectorRuntimePanel from './admin/components/CollectorRuntimePanel.vue'
-import { normalizeGround, normalizeDeviceGround } from '../../../shared/industrialGround.mjs'
-import { createVoiceAnnouncer, normalizeVoiceRule, parseVoiceConfig } from '../runtime/VoiceAnnouncer.js'
+import { normalizeDeviceGround } from '../../../shared/industrialGround.mjs'
 import WidgetRenderer from '../runtime/WidgetRenderer.vue'
 import { resolveBackendAssetUrl } from '../three/ModelFactory.js'
 import { restoreGltfNodeNames } from '../three/gltfNodeIdentity.js'
-import { createMotionPreset } from '../three/bindingMotion.js'
 import {
     DEFAULT_DEVICE_LABEL_CONFIG,
     DEFAULT_DIAGNOSTIC_CONFIG,
@@ -54,8 +53,6 @@ import {
     sortByOrder,
     numberOrDefault,
     clampNumber,
-    isBlank,
-    optionalNumber,
     parseInstanceConfig,
     parseEditableInstanceConfig,
     stringifyInstanceConfigForEdit,
@@ -64,7 +61,6 @@ import {
 import {
     makeLineLayoutItem,
     defaultLineLayout,
-    normalizeLineLayoutItems,
     normalizeLineLayout,
     serializeLineLayout,
     normalizeLineRecord
@@ -72,7 +68,7 @@ import {
 import { chooseLineDevices, planLineGroupMove, spaceLineDevices } from './admin/utils/lineDeviceSelection.js'
 import { editLineRailSpacing, shiftRailMovement, lineSceneUnitsPerMeter } from '../../../shared/lineRailSpacing.mjs'
 import { isLineRailLengthAutomatic, syncLineRailLength } from '../../../shared/lineRailLength.mjs'
-import { planLinePlacementTemplate, canMoveLineStructure, assertLineTemplateTransition, assertLineTemplateClearance } from '../../../shared/linePlacementTemplate.mjs'
+import { canMoveLineStructure, assertLineTemplateTransition, assertLineTemplateClearance } from '../../../shared/linePlacementTemplate.mjs'
 import { simpleMotionError } from './admin/utils/mobileMotionPolicy.js'
 import { simpleMovementPayload } from './admin/utils/simpleMotionDraft.js'
 import { buildModelDisplayIds, createShortModelId } from './admin/utils/modelIds.js'
@@ -81,7 +77,7 @@ import { useSystemSettings } from './admin/composables/useSystemSettings.js'
 import { useCastDevices } from './admin/composables/useCastDevices.js'
 import { usePointMonitor } from './admin/composables/usePointMonitor.js'
 import { useDataPoints } from './admin/composables/useDataPoints.js'
-import { formatPointValue, formatQualityLabel, formatPointTime, formatPointDateTime } from './admin/utils/points.js'
+import { formatQualityLabel, formatPointTime, formatPointDateTime } from './admin/utils/points.js'
 import NativeEnvironmentSettings from './admin/components/NativeEnvironmentSettings.vue'
 import FactoryLocationSettings from './admin/components/FactoryLocationSettings.vue'
 import UnifiedDashboardDesigner from './admin/components/UnifiedDashboardDesigner.vue'
@@ -113,10 +109,11 @@ import LoadingPortWorkspace from './admin/components/LoadingPortWorkspace.vue'
 import LoadingAlignmentDialog from './admin/components/LoadingAlignmentDialog.vue'
 import GroupPortalSettings from './admin/components/GroupPortalSettings.vue'
 import LoadingExperienceSettings from './admin/components/LoadingExperienceSettings.vue'
-import ModelInspectionPreviewOverlay from './admin/components/ModelInspectionPreviewOverlay.vue'
+import { collectModelPreviewNodes, translateModelNodeName, formatModelNodeType, formatMeshCount } from './admin/utils/modelPreviewNodes.js'
+import { normalizePreviewAxis, previewMaterialEntries, restorePreviewMaterials, highlightPreviewMaterials, restorePreviewHighlight, updateModelPreviewBinding } from './admin/utils/modelPreviewEffects.js'
 import AssetHierarchyBar from './admin/components/AssetHierarchyBar.vue'
 import SimulationPointValue from './admin/components/SimulationPointValue.vue'
-import { InspectionPreview, inspectionCameraPose } from '../runtime/InspectionPreview.js'
+import { inspectionCameraPose } from '../runtime/InspectionPreview.js'
 import inspectionConfig from '../../../shared/inspectionConfig.mjs'
 import { adminSession, adminPageCatalog, lockAdmin, refreshAdminSession, canAdminPage, canAdminApi } from '../runtime/adminSession.js'
 import { adminNavPages, adminMainTabs, adminSubpages } from '../../../shared/adminPages.mjs'
@@ -129,8 +126,6 @@ import { getFactoryScope, setFactoryScope, FACTORY_SCOPE_CHANGE_EVENT, FACTORY_D
 import { discardFactoryDrafts, saveFactoryDrafts, listFactoryDrafts } from '../runtime/factoryDraftCache.js'
 import {
     PLC_PROTOCOL_OPTIONS,
-    getPlcAddressHint,
-    getPlcAddressPlaceholder,
     getPlcProtocolDefinition,
     normalizePlcOptions,
     normalizePlcProtocol
@@ -143,6 +138,8 @@ const { createInspectionDefaults, normalizeInspection, validateInspection } = in
 const ADMIN_UI_STATE_KEY = 'digital_twin_admin_ui_state_v1'
 const isUnityEmbedded = isNativeUnitySurface(new URLSearchParams(window.location.search).get('embedded'), window.chrome?.webview)
 const unityHostState = reactive({ attached: true, maximized: false, dockReady: false, adminVisible: true })
+// The embedded host keeps the tab strip mounted even when Unity owns the body.
+const chromeOnly = computed(() => isUnityEmbedded && unityHostState.attached && !unityHostState.adminVisible)
 watch(() => unityHostState.adminVisible, visible => { if (visible) refreshAdminSession() })
 
 function loadAdminUiState() {
@@ -500,7 +497,6 @@ const {
     plcStatusByDevice,
     formatPlcDeviceStatus,
     formatPlcEndpoint,
-    formatPlcIntervals,
     formatPlcTime,
     databaseConfig,
     databaseTestStatus,
@@ -538,24 +534,19 @@ const {
     siteBackupPolicySaving,
     selectSiteBackupRetention,
     saveSiteBackupPolicy,
-    loadDatabaseConfig,
     loadDataSources,
-    loadSiteBackups,
     saveSiteBackupConfiguration,
     downloadSiteBackup,
     exportSiteBackup,
     chooseSiteBackupFile,
     restoreSiteBackupFromFile,
-    loadDatabaseBackups,
     selectDatabaseBackupRetention,
     saveDatabaseBackupPolicy,
-    createDatabaseBackup,
     restoreDatabaseBackup,
     deleteDatabaseBackup,
     downloadDatabaseBackup,
     formatBackupSize,
     formatBackupTime,
-    formatBackupInterval,
     testDatabaseConnection,
     saveDatabaseConnection,
     loadEngineStatus,
@@ -1097,29 +1088,6 @@ function buildNativePreviewWorkshops() {
     }))
 }
 
-async function refreshNativeScenePreviewStatus() {
-    try {
-        const result = await adminApi.getNativePreviewStatus()
-        if (result?.error) {
-            nativeScenePreviewUnavailable.value = true
-            nativeScenePreviewConnected.value = false
-            nativeScenePreviewStatus.value = 'Unity 实时连接检测失败'
-            return
-        }
-        nativeScenePreviewConnected.value = Number(result.unityClients || 0) > 0
-        nativeScenePreviewUnavailable.value = false
-        nativeScenePreviewStatus.value = nativeScenePreviewConnected.value
-            ? `Unity 实时同步已连接 · ${result.unityClients} 个客户端`
-            : 'Unity 未运行，修改暂未发送'
-    } catch (error) {
-        nativeScenePreviewUnavailable.value = true
-        nativeScenePreviewConnected.value = false
-        nativeScenePreviewStatus.value = 'Unity 实时连接检测失败'
-    } finally {
-        nativeScenePreviewChecked.value = true
-    }
-}
-
 async function refreshAdminConnectionStatus() {
     const result = await refreshServiceConnections()
     nativeScenePreviewConnected.value = result?.unity?.state === 'ready'
@@ -1184,6 +1152,7 @@ async function flushDashboardViewPreview() {
 
 function scheduleNativeScenePreview({ source = activeTab.value, includeLayout = false, deviceOverride } = {}) {
     if (activeTab.value === 'composer') return // Workbench drafts stay local until explicit save.
+    if (!adminPanelActive || adminPanelDisposed) return
     if (!canAdminPage(source === 'spatial' ? 'workshops' : source, 'edit')) return
     if (!['composer', 'lines', 'spatial'].includes(source)) return
     nativeScenePreviewPending = {
@@ -1560,23 +1529,19 @@ const {
     filteredRealtimePointRows,
     hasPointMonitorFilters,
     resetPointMonitorFilters,
-    realtimePointRows,
     realtimePointDeviceStatus,
     monitorCurrentPage,
     monitorPageSize,
     totalMonitorPages,
     paginatedRealtimePointRows,
     displayedMonitorPageNumbers,
-    realtimePointDeviceStatuses,
     realtimePointSnapshotAt,
     realtimePointLoading,
     realtimePointError,
     pointMonitorAutoRefresh,
-    pointMonitorRefreshIntervalMs,
     selectedMonitorDevice,
     isAllPointMonitorMode,
     pointMonitorStatusSummary,
-    ensurePointMonitorDevice,
     loadRealtimePointValues,
     startPointMonitor,
     stopPointMonitor
@@ -1589,13 +1554,9 @@ const {
     pointsLoading,
     pointsSaving,
     showPointAdvancedFields,
-    loadedPointDeviceIds,
     selectedVoicePointIndex,
     voiceFileInput,
-    voiceUploadTarget,
     systemVoices,
-    systemVoicesLoaded,
-    systemVoicesLoading,
     voiceGeneratingRuleId,
     voiceUploadingRuleId,
     voiceTriggerOptions,
@@ -1608,24 +1569,18 @@ const {
     paginatedDataPoints,
     displayedPageNumbers,
     pointDataTypes,
-    alarmRecordRoleMeta,
     isAllPointsMode,
     normalizePointUsage,
     pointDisplayName,
-    normalizeLoadedPoint,
     pointVoiceRules,
     enabledVoiceRuleCount,
-    voiceRuleId,
-    defaultVoiceText,
     addVoiceRule,
     removeVoiceRule,
-    loadSystemVoices,
     openVoiceConfig,
     closeVoiceConfig,
     updateVoiceCooldown,
     voiceRuleNeedsThreshold,
     voiceRuleDeviceName,
-    fillVoiceTemplate,
     previewVoiceRule,
     generateVoiceFile,
     selectVoiceFile,
@@ -1633,27 +1588,16 @@ const {
     loadDataPoints,
     addDataPoint,
     pointRowKey,
-    addAlarmTriggerPoint,
     removeDataPoint,
     markPointsDirty,
     isBoolPoint,
     getPointAddressPlaceholder,
     getPointAddressTitle,
-    autoConvertPlcTagForDataType,
     getPlcDuplicateWarning,
     getPlcAddressWarning,
     handlePointDataTypeChange,
-    composePlcAddressFromParts,
-    toInternalPointName,
-    inferPointCategory,
     setPointUsage,
     formatPointUsage,
-    isTextPointType,
-    getAlarmPointNumber,
-    currentAlarmTriggerPoints,
-    getNextAlarmPointIndex,
-    validatePointRows,
-    buildDataPointPayload,
     saveAllPoints,
     copyPointsFrom,
     syncToLine
@@ -1769,49 +1713,14 @@ let modelPreviewSelectionBox = null
 let modelPreviewHighlightState = null
 let modelPreviewRootObject = null
 let modelPreviewAnimationState = null
-let modelInspectionPreview = null
-let inspectionPreviewRefreshTimer = null
 
 const modelPreviewNodes = ref([])
-const modelPreviewStats = reactive({
-    loaded: false,
-    nodeCount: 0,
-    meshCount: 0,
-    triangleCount: 0,
-    materialCount: 0,
-    textureCount: 0,
-    maxTextureSize: 0,
-    bounds: { x: 0, y: 0, z: 0 }
-})
 const modelPartBindings = ref([])
 const savedModelEditorSnapshot = ref('')
 const modelInspection = reactive(JSON.parse(JSON.stringify(defaultModelInspection)))
-const modelInspectionParts = ref([])
-const inspectionPreviewStage = ref('solid')
-const inspectionPreviewSnapshot = ref({ stage: 'solid', progress: 0, parts: [] })
-const modelInspectionSaveRevision = ref(0)
 const modelInspectionSavedSignature = ref('')
 const modelInspectionDirty = computed(() => !!selectedPreviewModelId.value && !!modelInspectionSavedSignature.value && JSON.stringify(normalizeModelInspection(modelInspection)) !== modelInspectionSavedSignature.value)
-const inspectionPreviewDeviceId = ref('')
-const inspectionNativePreviewBusy = ref(false)
-const inspectionShellEntries = computed(() => {
-    const paths = Array.isArray(modelInspection.shell?.node_paths) ? modelInspection.shell.node_paths : []
-    const names = Array.isArray(modelInspection.shell?.node_names) ? modelInspection.shell.node_names : []
-    const entries = paths.map((path) => ({
-        key: `path:${path}`,
-        path,
-        name: modelPreviewNodes.value.find(node => node.path === path)?.name || ''
-    }))
-    const representedNames = new Set(entries.map(entry => entry.name).filter(Boolean))
-    names.forEach((name) => {
-        if (!name || representedNames.has(name)) return
-        entries.push({ key: `name:${name}`, path: '', name })
-    })
-    return entries
-})
 const selectedModelNodePath = ref('')
-const modelNodeSearchText = ref('')
-const showOnlyBindableNodes = ref(true)
 const selectedModelBindingIndex = ref(-1)
 const previewModelBindingIndex = ref(-1)
 const canPreviewDoorEndpoints = computed(() => {
@@ -1909,14 +1818,6 @@ const modelBindingForm = reactive({
     off_color: '#666666',
     invert: false
 })
-const modelSourceGroups = [
-    { value: 'analog', label: '模拟量' },
-    { value: 'motors', label: '电机' },
-    { value: 'doors', label: '炉门' },
-    { value: 'gas', label: '气体' },
-    { value: 'mechanisms', label: '机构' },
-    { value: 'status', label: '状态' }
-]
 const modelBindingActions = [
     { value: 'rotate_speed', label: '按转速连续旋转' },
     { value: 'rotate_angle', label: '按数值转角' },
@@ -1929,15 +1830,6 @@ const modelBindingAxes = [
     { value: 'y', label: 'Y' },
     { value: 'z', label: 'Z' }
 ]
-const filteredModelPreviewNodes = computed(() => {
-    const keyword = String(modelNodeSearchText.value || '').trim().toLowerCase()
-    return modelPreviewNodes.value.filter((node) => {
-        if (showOnlyBindableNodes.value && Number(node.meshCount || 0) <= 0) return false
-        if (!keyword) return true
-        const haystack = `${node.displayName || ''} ${node.name || ''} ${node.path || ''}`.toLowerCase()
-        return haystack.includes(keyword)
-    })
-})
 const selectedModelNodeInfo = computed(() => {
     if (!selectedModelNodePath.value) return null
     const node = modelPreviewNodes.value.find(item => item.path === selectedModelNodePath.value)
@@ -1956,77 +1848,6 @@ const selectedModelNodeInfo = computed(() => {
         sizeText
     }
 })
-const modelNodeNameTranslations = {
-    complex_box_atmosphere_multipurpose_furnace_low_poly_merged_by_material: '箱式气氛多用炉低模（按材质合并）',
-    merged_warm_light_gray_shell: '浅灰炉体外壳',
-    merged_dark_heat_resistant_panel: '深色耐热面板',
-    merged_hot_rear_chamber_glow: '后室高温发光区',
-    merged_amber_observation_glass: '琥珀色观察窗',
-    merged_safety_yellow_gas_pipe: '安全黄色气体管路',
-    merged_black_lift_door: '黑色升降炉门',
-    merged_brushed_steel_motor: '拉丝钢电机',
-    merged_industrial_blue_quench_tank: '工业蓝淬火油槽',
-    merged_dark_quench_oil: '深色淬火油',
-    merged_dark_steel_rail: '深色钢轨',
-    merged_active_green_components: '绿色运行部件'
-}
-const modelNodeTokenTranslations = {
-    complex: '复杂',
-    box: '箱式',
-    atmosphere: '气氛',
-    multipurpose: '多用',
-    furnace: '炉',
-    low: '低',
-    poly: '多边形',
-    merged: '合并',
-    by: '按',
-    material: '材质',
-    warm: '暖色',
-    light: '浅',
-    gray: '灰',
-    shell: '外壳',
-    dark: '深色',
-    heat: '热',
-    resistant: '耐',
-    panel: '面板',
-    hot: '高温',
-    rear: '后室',
-    chamber: '炉室',
-    glow: '发光区',
-    amber: '琥珀色',
-    observation: '观察',
-    glass: '玻璃',
-    safety: '安全',
-    yellow: '黄色',
-    gas: '气体',
-    pipe: '管路',
-    black: '黑色',
-    lift: '升降',
-    door: '门',
-    brushed: '拉丝',
-    steel: '钢',
-    motor: '电机',
-    industrial: '工业',
-    blue: '蓝色',
-    quench: '淬火',
-    tank: '油槽',
-    oil: '油',
-    rail: '轨道',
-    active: '运行',
-    green: '绿色',
-    components: '部件'
-}
-const modelNodeTypeTranslations = {
-    Object3D: '对象组',
-    Group: '分组',
-    Mesh: '网格',
-    SkinnedMesh: '蒙皮网格',
-    Bone: '骨骼',
-    Scene: '场景',
-    PerspectiveCamera: '透视相机',
-    OrthographicCamera: '正交相机'
-}
-
 function resolveModelBindingTarget(binding) {
     if (!binding) return null
     if (binding.node_path && modelPreviewNodeMap.has(binding.node_path)) return modelPreviewNodeMap.get(binding.node_path)
@@ -2165,27 +1986,6 @@ async function copyModelId(id) {
     } catch { await alert(`无法自动复制，请手动复制完整 ID：${id}`, { title: '复制模型 ID', type: 'warning' }) }
 }
 
-function stripModelNodeIndex(name) {
-    return String(name || '').replace(/#\d+$/, '')
-}
-
-function translateModelNodeName(rawName) {
-    const cleanName = stripModelNodeIndex(rawName)
-    if (!cleanName) return '未命名节点'
-    if (modelNodeNameTranslations[cleanName]) return modelNodeNameTranslations[cleanName]
-
-    const words = cleanName
-        .replace(/([a-z])([A-Z])/g, '$1_$2')
-        .split(/[_\-\s]+/)
-        .filter(Boolean)
-    const translated = words.map(word => modelNodeTokenTranslations[word.toLowerCase()] || word)
-    return translated.join('')
-}
-
-function formatModelNodeType(type) {
-    return modelNodeTypeTranslations[type] || type || '节点'
-}
-
 const modelAssetTransferDirty = computed(() => !!selectedModelFile.value || modelInspectionDirty.value || manualDisassemblyDirty.value
     || Boolean(savedModelEditorSnapshot.value && activePreviewModel.value && modelEditorSnapshot() !== savedModelEditorSnapshot.value))
 async function importRawModelAsset(file) {
@@ -2201,16 +2001,6 @@ async function refreshImportedModelAsset(model) {
     }
 }
 
-function formatMeshCount(count) {
-    const nextCount = Number(count) || 0
-    return nextCount > 0 ? `${nextCount} 个网格` : '无网格'
-}
-
-function formatModelBounds(bounds) {
-    if (!bounds) return '-'
-    return `${Number(bounds.x || 0).toFixed(2)} x ${Number(bounds.y || 0).toFixed(2)} x ${Number(bounds.z || 0).toFixed(2)}`
-}
-
 function getModelActionCount(model) {
     const metadata = parseModelMetadata(model)
     const bindings = dedupeModelBindings((Array.isArray(metadata.partBindings) ? metadata.partBindings : []).map(normalizeModelBinding))
@@ -2218,16 +2008,8 @@ function getModelActionCount(model) {
     return motionEntries(bindings, model?.id === 'ultrasonic_cleaner_cad', '', formatModelBindingPartName, actions).length
 }
 
-function formatModelNodeOption(node) {
-    return `${node.displayName || translateModelNodeName(node.name)} · ${formatModelNodeType(node.type)} · ${formatMeshCount(node.meshCount)}`
-}
-
 function formatModelBindingAction(actionValue) {
     return modelBindingActions.find(action => action.value === actionValue)?.label || actionValue || '未设置'
-}
-
-function formatModelSourceGroup(groupValue) {
-    return modelSourceGroups.find(group => group.value === groupValue)?.label || groupValue || '未设置'
 }
 
 function formatModelAxis(axisValue) {
@@ -2246,56 +2028,29 @@ function getModelBindingPreviewLabel(binding) {
     return `${formatModelBindingAction(binding?.action)} · ${formatModelAxis(binding?.axis)} 轴`
 }
 
-function toPreviewNumber(value, fallback = 0) {
-    if (typeof value === 'boolean') return value ? 1 : 0
-    const next = Number(value)
-    return Number.isFinite(next) ? next : fallback
+function syncModelPreviewLoop() {
+    const runtime = modelPreviewRuntime
+    if (!runtime) return
+    if (chromeOnly.value || inlineProcessPreview.value) runtime.loop.pause()
+    else if (!runtime.loop.running) {
+        runtime.lastFrameTime = performance.now()
+        runtime.loop.start()
+    }
 }
 
-function toPreviewBool(value) {
-    if (typeof value === 'boolean') return value
-    if (typeof value === 'number') return value !== 0
-    if (typeof value === 'string') return ['1', 'true', 'on', 'open', 'running', 'yes'].includes(value.toLowerCase())
-    return !!value
-}
-
-function clampPreview01(value) {
-    return Math.max(0, Math.min(1, value))
-}
-
-function mapPreviewRange(value, inMin, inMax, outMin, outMax) {
-    const span = inMax - inMin
-    const t = Math.abs(span) < 1e-6 ? 0 : clampPreview01((value - inMin) / span)
-    return outMin + (outMax - outMin) * t
-}
-
-function normalizePreviewAxis(axis) {
-    return ['x', 'y', 'z'].includes(axis) ? axis : 'y'
-}
-
-function disposeThreeObject(object) {
-    if (!object) return
-    object.traverse?.((child) => {
-        if (child.element?.parentNode) child.element.parentNode.removeChild(child.element)
-        if (child.geometry) child.geometry.dispose()
-        const material = child.material
-        if (Array.isArray(material)) {
-            material.forEach(mat => mat.dispose?.())
-        } else if (material) {
-            material.dispose?.()
-        }
-    })
-}
+watch([chromeOnly, inlineProcessPreview], syncModelPreviewLoop, { flush: 'post' })
 
 function disposeModelPreview(options = {}) {
+    modelPreviewSource = null
     modelFullscreen.exit()
-    restoreInspectionPreviewStage()
     clearModelPreviewAnimation()
+    restorePreviewHighlight(modelPreviewHighlightState)
     if (modelPreviewRuntime) {
-        cancelAnimationFrame(modelPreviewRuntime.frameId)
+        modelPreviewRuntime.probe.abort()
+        modelPreviewRuntime.loop.dispose()
         modelPreviewRuntime.resizeObserver?.disconnect?.()
         modelPreviewRuntime.controls?.dispose?.()
-        disposeThreeObject(modelPreviewRuntime.scene)
+        disposeSceneObject(modelPreviewRuntime.scene)
         modelPreviewRuntime.renderer?.dispose?.()
         modelPreviewRuntime.renderer?.forceContextLoss?.()
         const canvas = modelPreviewRuntime.renderer?.domElement
@@ -2304,7 +2059,6 @@ function disposeModelPreview(options = {}) {
     }
     isModelPreviewActive.value = false
     modelPreviewNodes.value = []
-    resetModelPreviewStats()
     if (options.revokeObjectUrl && selectedModelObjectUrl) {
         URL.revokeObjectURL(selectedModelObjectUrl)
         selectedModelObjectUrl = ''
@@ -2316,8 +2070,7 @@ function disposeModelPreview(options = {}) {
     previewModelBindingIndex.value = -1
 }
 
-function fitPreviewCamera(camera, controls, object) {
-    const box = new THREE.Box3().setFromObject(object)
+function fitPreviewCamera(camera, controls, object, box) {
     if (box.isEmpty()) {
         camera.position.set(4, 3, 6)
         controls.target.set(0, 0, 0)
@@ -2352,114 +2105,6 @@ function fitPreviewCamera(camera, controls, object) {
     controls.update()
 }
 
-function modelNodeSegment(object, index) {
-    const rawName = object.name || object.type || 'Object3D'
-    return `${String(rawName).replace(/\//g, '_')}#${index}`
-}
-
-function collectModelPreviewNodes(root) {
-    const nodes = []
-    const map = new Map()
-    root.updateMatrixWorld(true)
-    const inverseRoot = root.matrixWorld.clone().invert()
-    const walk = (object, parentPath) => {
-        object.children.forEach((child, index) => {
-            const path = parentPath ? `${parentPath}/${modelNodeSegment(child, index)}` : modelNodeSegment(child, index)
-            const meshCount = countMeshes(child)
-            const rawName = child.name || child.type || `Node ${nodes.length + 1}`
-            const bounds = new THREE.Box3().setFromObject(child).applyMatrix4(inverseRoot)
-            nodes.push({
-                path,
-                parentPath,
-                name: rawName,
-                displayName: translateModelNodeName(rawName),
-                type: child.type || 'Object3D',
-                isMesh: !!child.isMesh,
-                meshCount,
-                bounds: bounds.isEmpty() ? null : {
-                    min: bounds.min.toArray(), max: bounds.max.toArray(),
-                    center: bounds.getCenter(new THREE.Vector3()).toArray(),
-                    size: bounds.getSize(new THREE.Vector3()).toArray()
-                }
-            })
-            map.set(path, child)
-            walk(child, path)
-        })
-    }
-    walk(root, '')
-    return { nodes, map }
-}
-
-function countMeshes(object) {
-    let count = 0
-    object.traverse?.((child) => {
-        if (child.isMesh) count += 1
-    })
-    return count
-}
-
-function resetModelPreviewStats() {
-    Object.assign(modelPreviewStats, {
-        loaded: false,
-        nodeCount: 0,
-        meshCount: 0,
-        triangleCount: 0,
-        materialCount: 0,
-        textureCount: 0,
-        maxTextureSize: 0,
-        bounds: { x: 0, y: 0, z: 0 }
-    })
-}
-
-function collectModelPreviewStats(root) {
-    const stats = {
-        loaded: !!root,
-        nodeCount: 0,
-        meshCount: 0,
-        triangleCount: 0,
-        materialCount: 0,
-        textureCount: 0,
-        maxTextureSize: 0,
-        bounds: { x: 0, y: 0, z: 0 }
-    }
-    const materials = new Set()
-    const textures = new Set()
-    root?.traverse?.((child) => {
-        stats.nodeCount += 1
-        if (!child.isMesh) return
-        stats.meshCount += 1
-        const geometry = child.geometry
-        if (geometry) {
-            if (geometry.index) {
-                stats.triangleCount += Math.floor(geometry.index.count / 3)
-            } else if (geometry.attributes?.position) {
-                stats.triangleCount += Math.floor(geometry.attributes.position.count / 3)
-            }
-        }
-        const materialList = Array.isArray(child.material) ? child.material : [child.material]
-        materialList.filter(Boolean).forEach((material) => {
-            materials.add(material)
-            Object.values(material).forEach((value) => {
-                if (!value?.isTexture || textures.has(value)) return
-                textures.add(value)
-                const image = value.image
-                const width = Number(image?.width || 0)
-                const height = Number(image?.height || 0)
-                stats.maxTextureSize = Math.max(stats.maxTextureSize, width, height)
-            })
-        })
-    })
-    const box = new THREE.Box3().setFromObject(root)
-    if (!box.isEmpty()) {
-        const size = box.getSize(new THREE.Vector3())
-        stats.bounds = { x: size.x, y: size.y, z: size.z }
-    }
-    stats.materialCount = materials.size
-    stats.textureCount = textures.size
-    Object.assign(modelPreviewStats, stats)
-    return stats
-}
-
 function clearModelPreviewSelectionBox() {
     if (!modelPreviewSelectionBox || !modelPreviewRuntime?.scene) return
     modelPreviewRuntime.scene.remove(modelPreviewSelectionBox)
@@ -2468,221 +2113,9 @@ function clearModelPreviewSelectionBox() {
     modelPreviewSelectionBox = null
 }
 
-function restoreModelPreviewHighlight() {
-    if (!modelPreviewHighlightState) return
-    for (const { mesh, original, temporary } of modelPreviewHighlightState.meshes || []) {
-        mesh.material = original
-        temporary.forEach(material => material.dispose())
-    }
-    modelPreviewHighlightState.materials.forEach((entry) => {
-        const material = entry.material
-        if (!material) return
-        if (entry.color && material.color) material.color.copy(entry.color)
-        if (entry.emissive && material.emissive) material.emissive.copy(entry.emissive)
-        material.opacity = entry.opacity
-        material.transparent = entry.transparent
-        material.depthWrite = entry.depthWrite
-        material.needsUpdate = true
-    })
-    modelPreviewHighlightState = null
-}
-
-function restoreInspectionPreviewStage() {
-    clearTimeout(inspectionPreviewRefreshTimer)
-    inspectionPreviewRefreshTimer = null
-    modelInspectionPreview?.dispose()
-    modelInspectionPreview = null
-}
-
-function createInspectionPreview() {
-    if (!modelPreviewRootObject || !modelPreviewRuntime || modelLibraryStep.value !== 'inspection') return null
-    clearModelPreviewAnimation()
-    clearModelPreviewSelectionBox()
-    restoreModelPreviewHighlight()
-    restoreInspectionPreviewStage()
-    modelPreviewRuntime.scene.background = new THREE.Color(0x11232f)
-    modelInspectionPreview = new InspectionPreview({
-        root: modelPreviewRootObject, nodeMap: modelPreviewNodeMap, nodes: modelPreviewNodes.value,
-        ...modelPreviewRuntime, config: modelInspection,
-        onState: state => { inspectionPreviewSnapshot.value = state; inspectionPreviewStage.value = state.stage },
-        onSelect: id => { selectedModelNodePath.value = ''; inspectionPreviewSnapshot.value = { ...inspectionPreviewSnapshot.value, selectedId: id } }
-    })
-    return modelInspectionPreview
-}
-
-function applyInspectionPreviewStage(stage = 'solid') {
-    inspectionPreviewStage.value = stage
-    const preview = modelInspectionPreview || createInspectionPreview()
-    preview?.setStage(stage)
-}
-
-function inspectionPreviewCommand(command) {
-    const preview = modelInspectionPreview || createInspectionPreview()
-    preview?.command(command)
-}
-
 function updateModelInspectionDraft(value) {
     for (const key of Object.keys(modelInspection)) if (!(key in value)) delete modelInspection[key]
     Object.assign(modelInspection, value)
-    modelInspectionParts.value = modelInspection.parts
-}
-
-function scheduleInspectionDraftPreview() {
-    if (modelLibraryStep.value !== 'inspection' || activeTab.value !== 'models' || !modelPreviewRootObject) return
-    clearTimeout(inspectionPreviewRefreshTimer)
-    inspectionPreviewRefreshTimer = setTimeout(() => {
-        const previous = modelInspectionPreview?.capturePlaybackState()
-        const preview = createInspectionPreview()
-        if (!preview) return
-        preview.restorePlaybackState(previous)
-    }, 120)
-}
-
-function captureInspectionCamera(request) {
-    if (!modelInspectionPreview || !modelPreviewRuntime) return
-    const { camera, controls } = modelPreviewRuntime
-    const part = modelInspectionPreview.parts.find(item => item.config.id === request.partId)
-    const bounds = part?.bounds || (request.stage === 'exploded' ? modelInspectionPreview.explodedBounds : modelInspectionPreview.baseBounds)
-    const direction = camera.position.clone().sub(controls.target)
-    const distance = direction.length()
-    if (distance < 0.0001 || bounds.isEmpty()) return
-    const rootMatrix = modelPreviewRootObject.matrixWorld
-    const inverse = rootMatrix.clone().invert()
-    const localDirection = direction.clone().transformDirection(inverse)
-    const targetOffset = controls.target.clone().applyMatrix4(inverse).sub(bounds.getCenter(new THREE.Vector3()).applyMatrix4(inverse))
-    const pose = inspectionCameraPose(camera, bounds, { distance_scale: 1 }, rootMatrix)
-    request.apply?.({
-        yaw: Math.round(THREE.MathUtils.radToDeg(Math.atan2(localDirection.x, localDirection.z)) * 100) / 100,
-        pitch: Math.round(THREE.MathUtils.radToDeg(Math.asin(localDirection.y)) * 100) / 100,
-        distance_scale: Math.round(distance / pose.position.distanceTo(pose.target) * 1000) / 1000,
-        target_offset: targetOffset.toArray().map(value => Math.round(value * 1000) / 1000)
-    })
-    modelBindingStatus.value = '当前镜头已记录到拆解草稿，保存后可复用。'
-}
-
-async function previewInspectionOnNativeDevice() {
-    const device = devices.value.find(item => item.id === inspectionPreviewDeviceId.value && item.model_type === selectedPreviewModelId.value)
-    if (!device) { modelBindingStatus.value = '请选择使用当前模型的预览设备。'; return }
-    const validation = validateInspection(modelInspection, modelPreviewNodes.value)
-    if (!validation.valid) { modelBindingStatus.value = validation.errors.map(item => item.message).join('；'); return }
-    inspectionNativePreviewBusy.value = true
-    try {
-        const result = await adminApi.sendNativePreview({ action: 'inspection_preview', focus: { mode: 'device', deviceId: device.id }, inspectionConfig: normalizeModelInspection(modelInspection) })
-        if (result?.error || result?.success === false) throw new Error(result.error || '运行端未接受草稿')
-        if (!result?.sent) throw new Error('没有已连接的 Unity 运行端；草稿未发送，也未保存')
-        modelBindingStatus.value = `拆解草稿已推送至 ${device.name || device.id}，未写入数据库；可在运行端操作拆解。`
-    } catch (error) { modelBindingStatus.value = `运行端预览失败：${error.message}` }
-    finally { inspectionNativePreviewBusy.value = false }
-}
-
-function collectPreviewMeshes(object) {
-    const meshes = []
-    object?.traverse?.((child) => {
-        if (child.isMesh) meshes.push(child)
-    })
-    return meshes
-}
-
-function previewMaterialEntries(root) {
-    const entries = []
-    const seen = new Set()
-    collectPreviewMeshes(root).forEach((mesh) => {
-        const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material]
-        materials.filter(Boolean).forEach((material) => {
-            if (seen.has(material.uuid)) return
-            seen.add(material.uuid)
-            entries.push({
-                material,
-                color: material.color?.clone?.() || null,
-                emissive: material.emissive?.clone?.() || null,
-                opacity: material.opacity,
-                transparent: material.transparent,
-                depthWrite: material.depthWrite
-            })
-        })
-    })
-    return entries
-}
-
-function applyModelPreviewHighlight(target) {
-    restoreModelPreviewHighlight()
-    const root = modelPreviewRootObject
-    if (!root || !target) return
-
-    const targetMeshes = new Set(collectPreviewMeshes(target))
-    const entries = previewMaterialEntries(root)
-    modelPreviewHighlightState = { materials: entries, meshes: [] }
-    entries.forEach((entry) => {
-        const material = entry.material
-        if (!material) return
-        material.transparent = true
-        material.opacity = 0.16
-        material.depthWrite = false
-        material.needsUpdate = true
-    })
-    targetMeshes.forEach((mesh) => {
-        // CAD meshes often share one enamel material. Clone only the selected
-        // meshes so the frame and aperture cannot turn opaque yellow as well.
-        const original = mesh.material
-        const materials = (Array.isArray(original) ? original : [original]).map(material => material?.clone()).filter(Boolean)
-        if (!materials.length) return
-        mesh.material = Array.isArray(original) ? materials : materials[0]
-        modelPreviewHighlightState.meshes.push({ mesh, original, temporary: materials })
-        materials.filter(Boolean).forEach((material) => {
-            material.transparent = false
-            material.opacity = 1
-            material.depthWrite = true
-            if (material.color) material.color.set('#f0b000')
-            if (material.emissive) material.emissive.set('#6a3b00')
-            material.needsUpdate = true
-        })
-    })
-}
-
-function capturePreviewAnimationMaterials(target) {
-    const entries = []
-    const seen = new Set()
-    collectPreviewMeshes(target).forEach((mesh) => {
-        const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material]
-        materials.filter(Boolean).forEach((material) => {
-            if (seen.has(material.uuid)) return
-            seen.add(material.uuid)
-            entries.push({
-                material,
-                color: material.color?.clone?.() || null,
-                emissive: material.emissive?.clone?.() || null,
-                opacity: material.opacity,
-                transparent: material.transparent,
-                depthWrite: material.depthWrite
-            })
-        })
-    })
-    return entries
-}
-
-function restorePreviewAnimationMaterials(entries = []) {
-    entries.forEach((entry) => {
-        const material = entry.material
-        if (!material) return
-        if (entry.color && material.color) material.color.copy(entry.color)
-        if (entry.emissive && material.emissive) material.emissive.copy(entry.emissive)
-        material.opacity = entry.opacity
-        material.transparent = entry.transparent
-        material.depthWrite = entry.depthWrite
-        material.needsUpdate = true
-    })
-}
-
-function applyPreviewColorToTarget(target, colorValue) {
-    const color = new THREE.Color(colorValue)
-    collectPreviewMeshes(target).forEach((mesh) => {
-        const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material]
-        materials.filter(Boolean).forEach((material) => {
-            if (material.color) material.color.copy(color)
-            if (material.emissive) material.emissive.copy(color)
-            material.needsUpdate = true
-        })
-    })
 }
 
 function clearModelPreviewAnimation() {
@@ -2693,7 +2126,7 @@ function clearModelPreviewAnimation() {
             target.rotation.copy(baseRotation)
             target.visible = baseVisible
         }
-        restorePreviewAnimationMaterials(materials)
+        restorePreviewMaterials(materials)
     }
     modelPreviewAnimationState = null
 }
@@ -2711,14 +2144,14 @@ function startModelPreviewAnimation(binding, target) {
         if (!node) return null
         return { binding: normalizeModelBinding(item), target: node, axis: normalizePreviewAxis(item.axis),
             basePosition: node.position.clone(), baseRotation: node.rotation.clone(), baseVisible: node.visible,
-            materials: capturePreviewAnimationMaterials(node), elapsed: 0 }
+            materials: previewMaterialEntries(node), elapsed: 0 }
     }).filter(Boolean)
     modelPreviewAnimationState = { entries, endpoint: null }
 }
 
 function updateModelPreviewAnimation(delta) {
     if (!modelPreviewAnimationState) return
-    for (const state of modelPreviewAnimationState.entries) updateModelPreviewBinding(state, delta)
+    for (const state of modelPreviewAnimationState.entries) updateModelPreviewBinding(state, delta, modelPreviewAnimationState.endpoint)
     modelPreviewSelectionBox?.update()
 }
 
@@ -2731,63 +2164,6 @@ function previewDoorEndpoint(open) {
     const target = resolveModelBindingTarget(modelPartBindings.value[previewModelBindingIndex.value])
     if (target) focusPreviewCameraOnNode(target)
     modelBindingStatus.value = open ? '开门到位：门板让开炉门口，联动机构同步就位' : '关门到位：门板覆盖炉门口，联动机构同步就位'
-}
-
-function updateModelPreviewBinding(state, delta) {
-    const { binding, target, axis } = state
-    state.elapsed += delta
-    const action = binding.action || 'rotate_speed'
-
-    if (action === 'rotate_speed') {
-        const previewRpm = Math.max(
-            12,
-            Math.abs(toPreviewNumber(binding.input_max, 100)) || Math.abs(toPreviewNumber(binding.output_max, 90)) || 60
-        )
-        const factor = Number.isFinite(Number(binding.speed_factor)) ? Number(binding.speed_factor) : (Math.PI * 2 / 60)
-        target.rotation[axis] += delta * previewRpm * factor * (state.conveyorPreviewSign ?? 1)
-        return
-    }
-
-    const phase = (state.elapsed / Math.max(0.1, binding.transition_duration || 1.5)) % 2
-    const wave = modelPreviewAnimationState.endpoint ?? (phase <= 1 ? phase : 2 - phase)
-    const inputMin = toPreviewNumber(binding.input_min, 0)
-    const inputMax = toPreviewNumber(binding.input_max, 100)
-    const simulatedValue = inputMin + (inputMax - inputMin) * wave
-
-    if (action === 'rotate_angle') {
-        const angleDeg = mapPreviewRange(
-            simulatedValue,
-            inputMin,
-            inputMax,
-            toPreviewNumber(binding.output_min, 0),
-            toPreviewNumber(binding.output_max, 90)
-        )
-        target.rotation[axis] = state.baseRotation[axis] + THREE.MathUtils.degToRad(angleDeg)
-        return
-    }
-
-    if (action === 'translate') {
-        const offset = mapPreviewRange(
-            simulatedValue,
-            inputMin,
-            inputMax,
-            toPreviewNumber(binding.output_min, 0),
-            toPreviewNumber(binding.output_max, 1)
-        )
-        target.position[axis] = state.basePosition[axis] + offset
-        return
-    }
-
-    if (action === 'visibility') {
-        const visible = Math.floor(state.elapsed / 0.75) % 2 === 0
-        target.visible = binding.invert ? !visible : visible
-        return
-    }
-
-    if (action === 'color') {
-        const on = toPreviewBool(Math.floor(state.elapsed / 0.75) % 2)
-        applyPreviewColorToTarget(target, on ? (binding.on_color || '#00ff88') : (binding.off_color || '#666666'))
-    }
 }
 
 function focusPreviewCameraOnNode(target) {
@@ -2817,22 +2193,6 @@ function focusPreviewCameraOnNode(target) {
     controls.update()
 }
 
-function highlightPreviewNode(path) {
-    selectedModelNodePath.value = path || ''
-    clearModelPreviewAnimation()
-    clearModelPreviewSelectionBox()
-    restoreModelPreviewHighlight()
-    if (!path || !modelPreviewRuntime?.scene) return
-    const target = modelPreviewNodeMap.get(path)
-    if (!target) return
-    if (modelPreviewRuntime.controls) modelPreviewRuntime.controls.autoRotate = false
-    applyModelPreviewHighlight(target)
-    modelPreviewSelectionBox = new THREE.BoxHelper(target, 0xffb000)
-    modelPreviewSelectionBox.name = 'model_preview_selected_part'
-    modelPreviewRuntime.scene.add(modelPreviewSelectionBox)
-    focusPreviewCameraOnNode(target)
-}
-
 function findPreviewNodePathByTarget(target) {
     for (const [path, object] of modelPreviewNodeMap.entries()) {
         if (object === target) return path
@@ -2840,15 +2200,15 @@ function findPreviewNodePathByTarget(target) {
     return ''
 }
 
-function highlightPreviewTarget(target) {
-    const path = findPreviewNodePathByTarget(target)
+function highlightPreviewTarget(target, path = findPreviewNodePathByTarget(target)) {
     selectedModelNodePath.value = path
     clearModelPreviewAnimation()
     clearModelPreviewSelectionBox()
-    restoreModelPreviewHighlight()
+    restorePreviewHighlight(modelPreviewHighlightState)
+    modelPreviewHighlightState = null
     if (!target || !modelPreviewRuntime?.scene) return
     if (modelPreviewRuntime.controls) modelPreviewRuntime.controls.autoRotate = false
-    applyModelPreviewHighlight(target)
+    modelPreviewHighlightState = highlightPreviewMaterials(modelPreviewRootObject, target)
     modelPreviewSelectionBox = new THREE.BoxHelper(target, 0xffb000)
     modelPreviewSelectionBox.name = 'model_preview_selected_part'
     modelPreviewRuntime.scene.add(modelPreviewSelectionBox)
@@ -2890,11 +2250,6 @@ function createModelPreviewRuntime(container) {
     scene.add(fillLight)
 
     const grid = new THREE.GridHelper(10, 10, 0xb6bec1, 0xd5dadc)
-    if (modelLibraryStep.value === 'inspection') {
-        grid.material.transparent = true
-        grid.material.opacity = 0.16
-        grid.material.depthWrite = false
-    }
     grid.position.y = -0.01
     scene.add(grid)
 
@@ -2903,31 +2258,22 @@ function createModelPreviewRuntime(container) {
         camera,
         renderer,
         controls,
-        frameId: 0,
+        probe: new AbortController(),
         resizeObserver: null,
-        updatables: [],
         lastFrameTime: performance.now()
     }
-    const render = (now = performance.now()) => {
+    runtime.loop = createRenderLoop(() => {
+        const now = performance.now()
         const delta = Math.min((now - runtime.lastFrameTime) / 1000, 0.1)
         runtime.lastFrameTime = now
-        if (inlineProcessPreview.value) {
-            runtime.frameId = requestAnimationFrame(render)
-            return
-        }
-        runtime.updatables.forEach((object) => {
-            if (object.visible !== false && object.update) object.update(delta)
-        })
         updateModelPreviewAnimation(delta)
-        modelInspectionPreview?.update(delta)
         controls.update()
         renderer.render(scene, camera)
-        runtime.frameId = requestAnimationFrame(render)
-    }
-    runtime.frameId = requestAnimationFrame(render)
+    })
 
     if (typeof ResizeObserver !== 'undefined') {
         runtime.resizeObserver = new ResizeObserver(() => {
+            if (modelPreviewRuntime !== runtime) return
             const nextRect = container.getBoundingClientRect()
             const nextWidth = Math.max(1, Math.round(nextRect.width || width))
             const nextHeight = Math.max(1, Math.round(nextRect.height || height))
@@ -2952,10 +2298,10 @@ function buildModelPreviewError(error, source, diagnostic = null) {
     }
 }
 
-async function probeModelPreviewResource(url) {
+async function probeModelPreviewResource(url, signal) {
     if (!/^https?:\/\//i.test(String(url || ''))) return
     try {
-        const response = await fetch(url, { method: 'HEAD', cache: 'no-store' })
+        const response = await fetch(url, { method: 'HEAD', cache: 'no-store', signal })
         if (response.status === 405) return
         if (!response.ok) {
             throw new Error(`模型资源请求失败：HTTP ${response.status}${response.statusText ? ` ${response.statusText}` : ''}`)
@@ -2970,9 +2316,10 @@ async function renderModelPreview(source) {
     modelPreviewSource = source
     await nextTick()
     const container = modelPreviewRef.value
-    if (!container || !source?.url) return
+    if (!container || !source?.url || modelPreviewSource !== source || !adminPanelActive || adminPanelDisposed) return
 
     disposeModelPreview()
+    modelPreviewSource = source
     const runtime = createModelPreviewRuntime(container)
     modelPreviewRuntime = runtime
     isModelPreviewActive.value = true
@@ -2980,15 +2327,17 @@ async function renderModelPreview(source) {
     modelPreviewStatus.value = `正在加载：${source.label}`
 
     try {
-        await probeModelPreviewResource(source.url)
+        syncModelPreviewLoop()
+        await probeModelPreviewResource(source.url, runtime.probe.signal)
+        if (modelPreviewSource !== source || modelPreviewRuntime !== runtime) return
         const loader = new GLTFLoader()
         const gltf = await loader.loadAsync(source.url)
-        restoreGltfNodeNames(gltf)
         if (modelPreviewSource !== source || modelPreviewRuntime !== runtime) {
-            disposeThreeObject(gltf.scene)
+            disposeSceneObject(gltf.scenes?.length ? gltf.scenes : gltf.scene)
             return
         }
 
+        restoreGltfNodeNames(gltf)
         const root = gltf.scene || gltf.scenes?.[0]
         if (!root) throw new Error('模型文件中没有可显示的场景')
         root.traverse((child) => {
@@ -3001,11 +2350,10 @@ async function renderModelPreview(source) {
         const { nodes, map } = collectModelPreviewNodes(root)
         modelPreviewNodes.value = nodes
         modelPreviewNodeMap = map
-        collectModelPreviewStats(root)
-        fitPreviewCamera(runtime.camera, runtime.controls, root)
-        if (modelBindingForm.node_path) highlightPreviewNode(modelBindingForm.node_path)
-        if (modelLibraryStep.value === 'inspection') applyInspectionPreviewStage(inspectionPreviewStage.value)
         const box = new THREE.Box3().setFromObject(root)
+        fitPreviewCamera(runtime.camera, runtime.controls, root, box)
+        const path = modelBindingForm.node_path
+        if (path) highlightPreviewTarget(modelPreviewNodeMap.get(path), path)
         const size = box.getSize(new THREE.Vector3())
         modelPreviewError.value = null
         modelPreviewStatus.value = `预览：${source.label} | 尺寸 ${size.x.toFixed(2)} x ${size.y.toFixed(2)} x ${size.z.toFixed(2)}`
@@ -3035,7 +2383,6 @@ async function renderSelectedModelPreview() {
     const model = getActivePreviewModel()
     if (!model) {
         disposeModelPreview()
-        modelPreviewSource = null
         modelPreviewError.value = null
         modelPreviewStatus.value = '选择模型文件后在这里预览'
         return
@@ -3074,10 +2421,6 @@ function loadModelInspectionState(model) {
     const normalized = normalizeInspection(metadata.inspection || createInspectionDefaults(), metadata.partBindings || [])
     updateModelInspectionDraft(normalized)
     modelInspectionSavedSignature.value = JSON.stringify(normalized)
-    modelInspectionSaveRevision.value += 1
-    inspectionPreviewStage.value = 'solid'
-    inspectionPreviewSnapshot.value = { stage: 'solid', progress: 0, parts: [] }
-    if (!devices.value.some(device => device.id === inspectionPreviewDeviceId.value && device.model_type === model?.id)) inspectionPreviewDeviceId.value = ''
 }
 
 function buildCurrentModelMetadata(model) {
@@ -3095,30 +2438,6 @@ function buildCurrentModelMetadata(model) {
             enableGenericBindings: metadata.runtime?.enableGenericBindings ?? normalizedPartBindings.length > 0
         }
     }
-}
-
-async function persistModelMetadata(model, metadata, successMessage) {
-    if (modelNameSaving.value) throw new Error('模型名称正在保存，请稍后重试')
-    const inspectionValidation = validateInspection(metadata.inspection || createInspectionDefaults(), modelPreviewNodes.value)
-    if (!inspectionValidation.valid) throw new Error(`拆解配置尚未通过校验：${inspectionValidation.errors.map(item => item.message).join('；')}`)
-    const inspectionAtRequest = JSON.stringify(modelInspection)
-    const result = await adminApi.updateModel(model.id, {
-        name: model.name,
-        tags: model.tags,
-        default_scale: model.default_scale,
-        metadata: JSON.stringify(metadata)
-    })
-    if (result.error) throw new Error(result.error)
-    if (!result.success) throw new Error('后端没有返回成功状态')
-    await loadModels()
-    const updated = models.value.find(item => item.id === model.id) || result.model || model
-    const pendingInspection = JSON.stringify(modelInspection) !== inspectionAtRequest ? JSON.parse(JSON.stringify(modelInspection)) : null
-    modelPreviewModel = updated
-    selectedPreviewModelId.value = updated.id
-    loadModelBindingState(updated)
-    if (pendingInspection) updateModelInspectionDraft(pendingInspection)
-    modelBindingStatus.value = successMessage
-    return updated
 }
 
 function normalizeModelBinding(binding = {}) {
@@ -3207,11 +2526,6 @@ function resetModelBindingForm() {
     selectedModelBindingIndex.value = -1
 }
 
-function applyMotionPreset(kind) {
-    Object.assign(modelBindingForm, createMotionPreset(kind))
-    modelBindingStatus.value = '已填入开关量示例。请选择模型节点、填写现场点位字段，并按模型校准方向及行程；保存部位绑定后生效。'
-}
-
 function loadModelBindingState(model) {
     motionBindingSearch.value = ''
     motionBindingPage.value = 1
@@ -3231,50 +2545,6 @@ function loadModelBindingState(model) {
 
 function modelEditorSnapshot() {
     return snapshotJson({ inspection: modelInspection, partBindings: modelPartBindings.value })
-}
-
-function selectPreviewNode(path) {
-    selectedModelNodePath.value = path || ''
-    modelBindingForm.node_path = path || ''
-    const node = modelPreviewNodes.value.find(item => item.path === path)
-    if (node && !modelBindingForm.name) modelBindingForm.name = node.displayName || node.name
-    highlightPreviewNode(path)
-}
-
-async function removeModelBinding(index) {
-    const binding = modelPartBindings.value[index]
-    if (!binding) return
-    const bindingName = formatModelBindingPartName(binding)
-    if (!(await confirm(`确定删除部位绑定「${bindingName}」？\n\n删除后会立即保存到模型资产。`, { title: '删除部位绑定', type: 'warning' }))) return
-
-    const previousBindings = modelPartBindings.value.map(item => normalizeModelBinding(item))
-    const previousPreviewIndex = previewModelBindingIndex.value
-    const previousEditingIndex = selectedModelBindingIndex.value
-
-    if (previewModelBindingIndex.value === index) {
-        clearModelPreviewAnimation()
-        previewModelBindingIndex.value = -1
-    } else if (previewModelBindingIndex.value > index) {
-        previewModelBindingIndex.value -= 1
-    }
-    modelPartBindings.value.splice(index, 1)
-    if (selectedModelBindingIndex.value === index) resetModelBindingForm()
-    else if (selectedModelBindingIndex.value > index) selectedModelBindingIndex.value -= 1
-    modelBindingStatus.value = `正在删除并保存「${bindingName}」...`
-
-    const saved = await saveModelPartBindings({
-        showAlert: false,
-        successMessage: `已删除部位绑定「${bindingName}」`
-    })
-    if (saved) {
-        await alert(`部位绑定「${bindingName}」已删除并保存`, { title: '删除成功', type: 'success' })
-        return
-    }
-
-    modelPartBindings.value = previousBindings
-    previewModelBindingIndex.value = previousPreviewIndex
-    selectedModelBindingIndex.value = previousEditingIndex
-    modelBindingStatus.value = `删除失败，已恢复「${bindingName}」`
 }
 
 function previewModelBinding(index) {
@@ -3360,7 +2630,6 @@ function resetModelImportForm(file) {
     modelImportForm.default_scale = 1
     const metadata = createDefaultModelMetadata()
     Object.assign(modelInspection, normalizeModelInspection(metadata.inspection))
-    modelInspectionParts.value = []
     modelImportForm.metadata = JSON.stringify(metadata, null, 2)
 }
 
@@ -3375,7 +2644,6 @@ async function selectModelFile(event) {
     selectedPreviewModelId.value = ''
     modelPreviewModel = null
     modelPartBindings.value = []
-    modelInspectionParts.value = []
     modelBindingStatus.value = '待上传模型可先预览节点，上传入库后再保存部位绑定'
     resetModelBindingForm()
     selectedModelFile.value = file
@@ -3467,16 +2735,9 @@ async function previewExistingModel(model, { afterUpload = false } = {}) {
         modelLibraryStep.value = 'library'
     }
     loadModelBindingState(model)
-    modelPreviewSource = model.file_path
-        ? { url: resolveBackendAssetUrl(model.file_path), label: model.name || model.id }
-        : null
     await renderSelectedModelPreview()
 }
 
-async function openModelLoadingPorts(model) {
-    await previewExistingModel(model)
-    if (selectedPreviewModelId.value === model.id) await selectModelLibraryStep('ports')
-}
 async function changeLoadingPortModel(event) {
     const model = loadingPortModelOptions.value.find(item => item.id === event.target.value)
     if (model) await previewExistingModel(model)
@@ -3771,11 +3032,7 @@ function normalizeWidgetEditor(widget) {
 }
 
 const widgetPreviewMetrics = reactive({
-    current_output: 128,
-    daily_target: 200,
-    progress_percent: 64,
-    overall_oee: 82.4,
-    energy_consumption: 3260,
+    current_output: null, daily_target: null, overall_oee: null, energy_consumption: null,
     online_devices: 9,
     total_devices: 10,
     running_devices: 7,
@@ -3865,8 +3122,6 @@ const livePreviewWidgets = computed(() => {
         .sort((a, b) => Number(a.sort_order || 0) - Number(b.sort_order || 0))
 })
 const dashboardPreviewWidgets = computed(() => livePreviewWidgets.value.filter(widget => !standalonePreviewWidgetTypes.has(widget.widget_type)))
-const visiblePreviewWidgets = computed(() => livePreviewWidgets.value.filter(widget => widget.visible))
-const selectedPreviewWidget = computed(() => livePreviewWidgets.value.find(widget => widget.id === selectedWidgetPreviewId.value) || visiblePreviewWidgets.value[0] || livePreviewWidgets.value[0] || null)
 const hoveredPreviewWidget = computed(() => livePreviewWidgets.value.find(widget => widget.id === widgetPreviewHover.id) || null)
 const widgetPreviewPopoverStyle = computed(() => ({
     left: `${widgetPreviewHover.x}px`,
@@ -4080,11 +3335,6 @@ async function saveWidget(widget) {
     await loadPlatform()
 }
 
-function saveSelectedPreviewWidget() {
-    const widget = platform.value.widgets.find(item => item.id === selectedPreviewWidget.value?.id)
-    return saveWidget(widget)
-}
-
 async function createWidget() {
     if (!platform.value.activeScene) return alert('当前没有可用场景')
     if (!newWidget.id || !newWidget.widget_type) return alert('请填写组件 ID 和类型')
@@ -4167,11 +3417,9 @@ let composerRuntime = null
 let composerPreviewTimer = null
 let composerPreviewSeq = 0
 let composerResizeObserver = null
-let composerDragActive = false
 let composerPreviewBuilding = false
 let composerPreviewQueued = false
 let composerPreviewWatchdogTimer = null
-let composerPreviewRetryTimer = null
 let composerPreviewFailureCount = 0
 let composerLayoutPanelDrag = null
 
@@ -4309,12 +3557,6 @@ const selectedComposerDevices = computed(() => sortByOrder(composerPreviewDevice
 const selectedComposerAuxDevices = computed(() => sortByOrder(composerPreviewDevices.value.filter(device => {
     return isAuxiliaryDeviceConfig(device) && getDeviceWorkshopId(device) === selectedComposerWorkshop.value?.id
 })))
-const composerStats = computed(() => ({
-    workshops: workshops.value.length,
-    lines: placedLines.value.length,
-    devices: devices.value.length,
-    selectedLineDevices: selectedComposerDevices.value.length
-}))
 const composerRotationDegrees = computed(() => formatComposerRotationDegrees(composerDraft.rotation_y))
 function effectiveGroundWorkshopLayout(workshop) {
     const layout = normalizeWorkshopLayout(getWorkshopLayout(workshop))
@@ -4326,7 +3568,6 @@ function previewComposerGround({ id, ground }) {
     else delete composerGroundPreviews.value[id]
     composerRuntime?.updateGround?.(composerWorkshops.value)
     composerGroundWarning.value = composerRuntime?.groundRenderer?.warning || ''
-    if (activeTab.value === 'composer') scheduleNativeScenePreview({ source: 'composer', includeLayout: true })
 }
 function composerGroundSaved({ id, ground, revision }) {
     const workshop = workshops.value.find(ws => ws.id === id)
@@ -4454,23 +3695,6 @@ function syncComposerDraftFromSelection() {
     arrangementComposerBaseline.value = snapshotJson(deviceTransformPayload(composerDraft))
 }
 
-function selectComposerLine(lineId) {
-    if (activeTab.value === 'composer') stageArrangementDevice()
-    selectedComposerLineId.value = lineId
-    selectedComposerDeviceId.value = ''
-    composerPreviewMode.value = 'line'
-}
-
-function selectComposerDevice(deviceId) {
-    if (activeTab.value === 'composer') stageArrangementDevice()
-    if (selectedComposerDeviceId.value === deviceId) {
-        clearComposerDeviceSelection()
-        return
-    }
-    selectedComposerDeviceId.value = deviceId
-    composerPreviewMode.value = 'device'
-}
-
 function selectComposerDeviceFromPreview(deviceId) {
     if (activeTab.value === 'composer') stageArrangementDevice()
     if (!devices.value.some(device => device.id === deviceId)) return
@@ -4568,59 +3792,6 @@ function isComposerTransferCart(deviceId) {
     const device = composerPreviewDevices.value.find(item => item.id === deviceId)
     const config = parseInstanceConfig(device?.instance_config)
     return device?.model_type === 'transfer_cart' || config.role === 'transfer_cart'
-}
-
-function updateComposerDraftPositionFromDrag(deviceId, position) {
-    const device = composerPreviewDevices.value.find(item => item.id === deviceId)
-        || devices.value.find(item => item.id === deviceId)
-    if (!device) return
-
-    if (selectedComposerDeviceId.value !== deviceId) {
-        selectedComposerDeviceId.value = deviceId
-    }
-    if (composerDraft.id !== deviceId) {
-        Object.assign(composerDraft, normalizeDeviceConfig(device))
-    }
-
-    if (isComposerTransferCart(deviceId)) {
-        snapComposerTransferCartToRail(position)
-        return
-    }
-
-    composerDraft.pos_x = roundComposerNumber(position.x, 2)
-    composerDraft.pos_y = roundComposerNumber(position.y ?? composerDraft.pos_y, 2)
-    composerDraft.pos_z = roundComposerNumber(position.z, 2)
-}
-
-function handleComposerDeviceDragStart(deviceId) {
-    if (!isComposerTransferCart(deviceId)) return
-    composerDragActive = true
-    if (selectedComposerDeviceId.value !== deviceId) {
-        selectedComposerDeviceId.value = deviceId
-    }
-    composerPreviewStatus.value = '正在拖动料车，松手后点击保存生效'
-}
-
-function handleComposerDeviceDrag(deviceId, position) {
-    if (!isComposerTransferCart(deviceId)) return
-    composerDragActive = true
-    updateComposerDraftPositionFromDrag(deviceId, position)
-}
-
-function handleComposerDeviceDragEnd(deviceId, position, _device, meta = {}) {
-    if (!isComposerTransferCart(deviceId)) {
-        composerDragActive = false
-        return
-    }
-    if (!meta.moved) {
-        composerDragActive = false
-        return
-    }
-    updateComposerDraftPositionFromDrag(deviceId, position)
-    composerPreviewStatus.value = '料车位置已调整，点击保存设备布局后写入数据库'
-    setTimeout(() => {
-        composerDragActive = false
-    }, 0)
 }
 
 function roundComposerNumber(value, digits = 3) {
@@ -4801,8 +3972,19 @@ function stopComposerPreviewWatchdog() {
     composerPreviewWatchdogTimer = null
 }
 
+const composerVisible = computed(() => !chromeOnly.value && activeTab.value === 'composer' && arrangementView.value === 'three')
+watch(composerVisible, visible => {
+    composerRuntime?.sceneManager?.setRenderPaused(!visible)
+    if (!visible) stopComposerPreviewWatchdog()
+    else {
+        startComposerPreviewWatchdog()
+        if (composerPreviewQueued && !composerPreviewBuilding) scheduleComposerPreview(0)
+        resizeComposerPreview()
+    }
+}, { flush: 'post' })
+
 function startComposerPreviewWatchdog() {
-    stopComposerPreviewWatchdog()
+    if (!composerVisible.value || composerPreviewWatchdogTimer || !adminPanelActive || adminPanelDisposed) return
     composerPreviewWatchdogTimer = setInterval(() => {
         if (activeTab.value !== 'composer' || composerPreviewBuilding) return
         if (composerRuntime?.isRenderSurfaceHealthy?.()) return
@@ -4823,21 +4005,16 @@ function disposeComposerPreview() {
     composerPreviewSeq += 1
     composerPreviewQueued = false
     stopComposerPreviewWatchdog()
-    disconnectComposerResizeObserver()
     if (composerPreviewTimer) {
         clearTimeout(composerPreviewTimer)
         composerPreviewTimer = null
-    }
-    if (composerPreviewRetryTimer) {
-        clearTimeout(composerPreviewRetryTimer)
-        composerPreviewRetryTimer = null
     }
     disposeActiveComposerRuntime()
 }
 
 function scheduleComposerPreview(delay = 220) {
     if (activeTab.value !== 'composer' || arrangementView.value !== 'three') return
-    if (composerDragActive) return
+    if (!adminPanelActive || adminPanelDisposed) return
     if (composerPreviewBuilding) {
         composerPreviewQueued = true
         return
@@ -4845,6 +4022,10 @@ function scheduleComposerPreview(delay = 220) {
     if (composerPreviewTimer) clearTimeout(composerPreviewTimer)
     composerPreviewTimer = setTimeout(() => {
         composerPreviewTimer = null
+        if (chromeOnly.value) {
+            composerPreviewQueued = true
+            return
+        }
         renderComposerPreview()
     }, Math.max(0, delay))
 }
@@ -4881,7 +4062,7 @@ function focusComposerPreview() {
 }
 
 async function renderComposerPreview() {
-    if (activeTab.value !== 'composer' || !composerPreviewRef.value) return
+    if (!composerVisible.value || !adminPanelActive || adminPanelDisposed || !composerPreviewRef.value) return
     if (composerPreviewBuilding) {
         composerPreviewQueued = true
         return
@@ -4892,16 +4073,13 @@ async function renderComposerPreview() {
     composerPreviewStatus.value = '正在刷新预览...'
     composerPreviewErrors.value = []
     stopComposerPreviewWatchdog()
-    disconnectComposerResizeObserver()
-    disposeActiveComposerRuntime()
-    await nextTick()
-    const container = composerPreviewRef.value
-    if (!container || token !== composerPreviewSeq) {
-        composerPreviewBuilding = false
-        return
-    }
     let runtime = null
+    let retryDelay = null
     try {
+        disposeActiveComposerRuntime()
+        await nextTick()
+        const container = composerPreviewRef.value
+        if (!container || token !== composerPreviewSeq || !composerVisible.value) return
         runtime = new SceneRuntime(container, {
             workshops: composerWorkshops.value,
             industrialGround: true,
@@ -4920,17 +4098,9 @@ async function renderComposerPreview() {
                 environment: false
             },
             onLevelChange: () => {},
-            onDeviceSelect: deviceId => {
-                selectComposerDeviceFromPreview(deviceId)
-            },
-            onDeviceRegistered: () => {},
-            interactionOptions: {
-                enableDeviceDrag: false, // Workbench transform handles own the pointer lifecycle.
-                canDragDevice: deviceId => isComposerTransferCart(deviceId),
-                onDeviceDragStart: handleComposerDeviceDragStart,
-                onDeviceDrag: handleComposerDeviceDrag,
-                onDeviceDragEnd: handleComposerDeviceDragEnd
-            }
+            onDeviceSelect: selectComposerDeviceFromPreview,
+            // WorkshopTransformControls owns drag, undo and snapping.
+            interactionOptions: { enableDeviceDrag: false }
         })
         if (token !== composerPreviewSeq || activeTab.value !== 'composer') {
             runtime.dispose()
@@ -4942,6 +4112,7 @@ async function renderComposerPreview() {
             return
         }
         composerRuntime = runtime
+        runtime.sceneManager.setRenderPaused(!composerVisible.value)
         composerTransform = new WorkshopTransformControls(runtime, {
             getContext: composerTransformContext, onSelect: selectComposerDeviceFromPreview,
             onStart: beginComposerGesture, onChange: applyComposerGesture, onEnd: endComposerGesture, onUndo: undoComposerGesture
@@ -4953,6 +4124,7 @@ async function renderComposerPreview() {
         resizeComposerPreview()
         focusComposerPreview()
         await new Promise(resolve => setTimeout(resolve, 80))
+        if (token !== composerPreviewSeq || composerRuntime !== runtime) return
         if (!runtime.isRenderSurfaceHealthy()) {
             throw new Error('渲染画布未正确连接')
         }
@@ -4962,8 +4134,8 @@ async function renderComposerPreview() {
             : '预览已同步'
         startComposerPreviewWatchdog()
     } catch (e) {
-        if (composerRuntime === runtime) composerRuntime = null
-        runtime?.dispose()
+        if (runtime && composerRuntime === runtime) disposeActiveComposerRuntime()
+        else runtime?.dispose() // start() may reject after the tab was closed.
         if (token === composerPreviewSeq && activeTab.value === 'composer') {
             composerPreviewFailureCount += 1
             composerPreviewErrors.value = [{
@@ -4976,12 +4148,7 @@ async function renderComposerPreview() {
             }]
             composerPreviewStatus.value = `预览加载失败：${e.message || e}`
             if (composerPreviewFailureCount <= 3) {
-                if (composerPreviewRetryTimer) clearTimeout(composerPreviewRetryTimer)
-                const retryDelay = Math.min(3200, 500 * (2 ** (composerPreviewFailureCount - 1)))
-                composerPreviewRetryTimer = setTimeout(() => {
-                    composerPreviewRetryTimer = null
-                    scheduleComposerPreview(0)
-                }, retryDelay)
+                retryDelay = 500 * (2 ** (composerPreviewFailureCount - 1))
             }
         }
     } finally {
@@ -4989,6 +4156,9 @@ async function renderComposerPreview() {
         if (composerPreviewQueued && activeTab.value === 'composer') {
             composerPreviewQueued = false
             scheduleComposerPreview(80)
+        } else if (retryDelay !== null) {
+            // Retry shares the normal debounce timer: fresh edits supersede it.
+            scheduleComposerPreview(retryDelay)
         }
     }
 }
@@ -5007,37 +4177,6 @@ function updateComposerPreviewFromDraft() {
         return
     }
     scheduleComposerPreview()
-}
-
-async function saveComposerDevice() {
-    if (!composerDraft.id) return alert('请先选择设备')
-    if (isComposerTransferCart(composerDraft.id)) {
-        if (!composerRailOptions.value.length) return alert('请先在车间编排的产线层添加小车导轨')
-        if (!parseInstanceConfig(composerDraft.instance_config).railId) {
-            snapComposerTransferCartToRail({ x: composerDraft.pos_x, y: composerDraft.pos_y, z: composerDraft.pos_z })
-        }
-    }
-    const parsedInstanceConfig = {
-        ...getDeviceDefaultInstanceConfig(composerDraft),
-        ...parseInstanceConfig(composerDraft.instance_config)
-    }
-    composerSaving.value = true
-    try {
-        const payload = buildDevicePayloadForSave(
-            { ...composerDraft, instance_config: parsedInstanceConfig },
-            getDeviceWorkshopId(composerDraft) || selectedComposerWorkshop.value?.id || workshops.value[0]?.id || ''
-        )
-        const result = await adminApi.updateDeviceTransform(composerDraft.id, payload)
-        if (result?.error) return alert(result.error, { title: '设备布局保存失败', type: 'danger' })
-        if (!result?.success) return alert('设备布局保存失败：后端没有返回成功状态', { title: '设备布局保存失败', type: 'danger' })
-        await loadDevices()
-        if (payload.line_id) selectedComposerLineId.value = payload.line_id
-        selectedComposerDeviceId.value = composerDraft.id
-        await reloadSavedNativeScenePreview('composer')
-        await alert('设备布局已保存', { title: '保存成功', type: 'success' })
-    } finally {
-        composerSaving.value = false
-    }
 }
 
 watch(selectedComposerLineId, () => {
@@ -5122,17 +4261,6 @@ watch(composerPreviewMode, () => {
 
 watch(composerDraft, () => {
     updateComposerPreviewFromDraft()
-    if (activeTab.value === 'composer') scheduleNativeScenePreview({ source: 'composer' })
-}, { deep: true })
-
-watch([lines, devices, selectedLineEditorId], () => {
-    if (isArrangementLinePlan.value) {
-        scheduleNativeScenePreview({ source: 'lines', includeLayout: true })
-    }
-}, { deep: true })
-
-watch([selectedWorkshopEditorId, lines], () => {
-    ensureWorkshopMapLineSelection()
 }, { deep: true })
 
 watch(() => composerDraft.line_id, (lineId) => {
@@ -5167,37 +4295,44 @@ watch([workshops, lines, devices, models], () => {
     scheduleComposerPreview()
 }, { deep: true })
 
-watch(modelInspection, scheduleInspectionDraftPreview, { deep: true })
 
-watch(activeTab, async (tab) => {
+watch(activeTab, async (tab, _previous, onCleanup) => {
+    let stale = false
+    onCleanup(() => { stale = true })
     modelPlacementMenuRef.value?.close?.()
     if (tab !== 'platform') visitedPlatformSubpages.value = new Set([platformSubpage.value])
     if (tab !== 'lines') cancelLineDeviceDrag()
-    if (tab === 'disassembly-layout') await manualDisassemblyPage.ensureSelection()
+    if (tab === 'disassembly-layout') {
+        await manualDisassemblyPage.ensureSelection()
+        if (stale) return
+    }
     if (tab === 'composer') {
         ensureComposerSelection()
         if (!composerDraft.id || composerDraft.id !== selectedComposerDeviceId.value) {
             syncComposerDraftFromSelection()
         }
         await nextTick()
+        if (stale) return
         startComposerPreviewWatchdog()
         scheduleComposerPreview()
-        scheduleNativeScenePreview({ source: 'composer' })
     } else {
         disposeComposerPreview()
     }
     if (tab === 'lines') {
         await nextTick()
+        if (stale) return
         scheduleNativeScenePreview({ source: 'lines', includeLayout: true })
     }
     if (tab === 'workshops') {
         ensureWorkshopMapLineSelection()
         await nextTick()
+        if (stale) return
         scheduleNativeScenePreview({ source: 'spatial', includeLayout: true })
     }
     if (tab === 'model-animations') {
         await loadMotionFactories()
         await nextTick()
+        if (stale) return
         await ensureMotionModelSelection()
     } else if (tab === 'models') {
         if (!MODEL_LIBRARY_STEPS.some(step => step.key === modelLibraryStep.value)
@@ -5205,6 +4340,7 @@ watch(activeTab, async (tab) => {
             modelLibraryStep.value = 'library'
         }
         await nextTick()
+        if (stale) return
         await renderSelectedModelPreview()
     } else {
         disposeModelPreview()
@@ -5212,21 +4348,16 @@ watch(activeTab, async (tab) => {
     if (tab === 'data-center' && canAdminPage('settings.database')) void loadDataSources({ connectionsOnly: true, silent: true })
 })
 
-watch([isPointMappingWorkspace, isPointMonitorWorkspace], ([mapping, monitor]) => {
+watch(isPointMappingWorkspace, mapping => {
     if (mapping && dataPoints.value.length === 0) void loadDataPoints()
-    if (monitor) startPointMonitor()
+})
+
+watch([isPointMonitorWorkspace, selectedDeviceForMonitor, pointMonitorAutoRefresh], ([monitor]) => {
+    if (monitor && canPollAdmin()) startPointMonitor()
     else stopPointMonitor()
 })
 
-watch(selectedDeviceForMonitor, () => {
-    if (isPointMonitorWorkspace.value) startPointMonitor()
-})
-
-watch(pointMonitorAutoRefresh, () => {
-    if (isPointMonitorWorkspace.value) startPointMonitor()
-})
-
-watch([
+const adminUiPreferences = {
     activeTab,
     platformSubpage,
     settingsSubpage,
@@ -5247,45 +4378,54 @@ watch([
     isLineDevicePoolCollapsed,
     pointsSubpage,
     dataCenterSection,
-], () => {
+}
+
+watch(Object.values(adminUiPreferences), () => {
     try {
-    localStorage.setItem(ADMIN_UI_STATE_KEY, JSON.stringify({
-        activeTab: activeTab.value,
-        platformSubpage: platformSubpage.value,
-        settingsSubpage: settingsSubpage.value,
-        isAdminNavCollapsed: isAdminNavCollapsed.value,
-        isDataCenterMenuOpen: isDataCenterMenuOpen.value,
-        selectedDeviceForPoints: selectedDeviceForPoints.value,
-        showPointAdvancedFields: showPointAdvancedFields.value,
-        selectedDeviceForMonitor: selectedDeviceForMonitor.value,
-        pointMonitorAutoRefresh: pointMonitorAutoRefresh.value,
-        selectedLineEditorId: selectedLineEditorId.value,
-        selectedWorkshopEditorId: selectedWorkshopEditorId.value,
-        workshopManagementStep: workshopManagementStep.value,
-        arrangementLayer: arrangementLayer.value,
-        workshopMapSelectedLineId: workshopMapSelectedLineId.value,
-        modelLibraryStep: modelLibraryStep.value,
-        selectedPreviewModelId: selectedPreviewModelId.value,
-        manualDisassemblyModelId: manualDisassemblyModelId.value,
-        selectedWidgetPreviewId: selectedWidgetPreviewId.value,
-        isLineDevicePoolCollapsed: isLineDevicePoolCollapsed.value,
-        pointsSubpage: pointsSubpage.value,
-        dataCenterSection: dataCenterSection.value,
-    }))
+        const preferences = Object.fromEntries(Object.entries(adminUiPreferences).map(([key, source]) => [key, source.value]))
+        preferences.arrangementLayer = arrangementLayer.value
+        localStorage.setItem(ADMIN_UI_STATE_KEY, JSON.stringify(preferences))
     } catch { /* Local UI preferences are optional when storage is unavailable. */ }
 })
 
 // ============ 生命周期 ============
 let adminPanelDisposed = false
 let adminPanelActive = true
+let adminCatalogReady = false
+
+function canPollAdmin() {
+    return adminPanelActive && !adminPanelDisposed && !chromeOnly.value && adminCatalogReady
+}
+
+function startConnectionPolling() {
+    if (chromeOnly.value || nativeScenePreviewStatusTimer || !adminPanelActive || adminPanelDisposed) return
+    void refreshAdminConnectionStatus()
+    nativeScenePreviewStatusTimer = setInterval(refreshAdminConnectionStatus, 3000)
+}
+
+function stopAdminPolling() {
+    if (nativeScenePreviewStatusTimer) clearInterval(nativeScenePreviewStatusTimer)
+    nativeScenePreviewStatusTimer = null
+    stopRuntimeRefresh()
+    stopCastRefresh()
+    stopPointMonitor()
+}
+
+watch(chromeOnly, hidden => {
+    if (hidden) stopAdminPolling()
+    else {
+        startConnectionPolling()
+        startCatalogPolling(true)
+    }
+})
+
 async function initializeAdminPanel() {
     window.addEventListener(FACTORY_SCOPE_CHANGE_EVENT, syncDataCenterFactory)
     window.addEventListener(FACTORY_DIRECTORY_CHANGE_EVENT, loadMotionFactories)
     window.addEventListener('beforeunload', handleUnsavedCanvasBeforeUnload)
     // Connection telemetry must not wait for unrelated model/config requests.
-    void refreshAdminConnectionStatus()
+    startConnectionPolling()
     void recoverConnectionRestart()
-    if (!nativeScenePreviewStatusTimer) nativeScenePreviewStatusTimer = setInterval(refreshAdminConnectionStatus, 3000)
     if (canAdminApi('/api/workshops')) await loadWorkshops()
     if (adminPanelDisposed) return
     await Promise.all([
@@ -5296,10 +4436,7 @@ async function initializeAdminPanel() {
         ...(canAdminApi('/api/platform') ? [loadPlatform()] : []),
         ...(canAdminPage('settings.license') ? [loadLicenseStatus(), loadReleaseStatus()] : [])
     ])
-    if (adminPanelDisposed || !adminPanelActive) return
-    startRuntimeRefresh()
-    if (canAdminApi('/api/system/cast')) loadCastDevices({ silent: true })
-    startCastRefresh()
+    if (adminPanelDisposed) return
     if (!newLine.workshop_id && workshops.value.length > 0) {
         newLine.workshop_id = workshops.value[0].id
     }
@@ -5311,22 +4448,22 @@ async function initializeAdminPanel() {
     if (selectedDeviceForPoints.value !== 'all' && !devices.value.some(device => device.id === selectedDeviceForPoints.value)) {
         selectedDeviceForPoints.value = 'all'
     }
+    // Flush restored filter changes while the catalog gate still blocks polling.
+    await nextTick()
+    if (adminPanelDisposed) return
+    adminCatalogReady = true
     // A restored monitor tab does not trigger the tab-change watcher on mount.
     // Start after the authenticated device catalog is ready, including reloads.
-    if (isPointMonitorWorkspace.value) startPointMonitor()
+    startCatalogPolling()
+    if (!adminPanelActive) return
     if (isPointMappingWorkspace.value) await loadDataPoints()
     if (adminPanelDisposed) return
     ensureComposerSelection()
     syncComposerDraftFromSelection()
     await nextTick()
-    if (adminPanelDisposed) return
+    if (adminPanelDisposed || !adminPanelActive) return
     scheduleComposerPreview()
     if (activeTab.value === 'composer') startComposerPreviewWatchdog()
-    await refreshAdminConnectionStatus()
-    if (adminPanelDisposed || !adminPanelActive) return
-    if (!nativeScenePreviewStatusTimer) nativeScenePreviewStatusTimer = setInterval(refreshAdminConnectionStatus, 3000)
-    if (activeTab.value === 'composer') scheduleNativeScenePreview({ source: 'composer' })
-    if (isArrangementLinePlan.value) scheduleNativeScenePreview({ source: 'lines', includeLayout: true })
     if (activeTab.value === 'workshops') {
         ensureWorkshopMapLineSelection()
         scheduleNativeScenePreview({ source: 'spatial', includeLayout: true })
@@ -5336,67 +4473,57 @@ async function initializeAdminPanel() {
     if (activeTab.value === 'disassembly-layout') await manualDisassemblyPage.ensureSelection()
 }
 
+function startCatalogPolling(resuming = false) {
+    if (!canPollAdmin()) return
+    if (resuming) void loadRuntimeSettings({ silent: true })
+    startRuntimeRefresh()
+    void loadCastDevices({ silent: true })
+    startCastRefresh()
+    if (isPointMonitorWorkspace.value) startPointMonitor()
+}
+
 onMounted(() => initializeAdminPanel().catch(error => {
     if (!adminPanelDisposed && adminSession.authenticated) alert(error.message || '后台配置读取失败，请检查后端连接并刷新重试。', { title: '后台加载失败', type: 'danger' })
 }))
 
 onActivated(async () => {
+    if (adminPanelActive) return // KeepAlive also activates on first mount.
     adminPanelActive = true
     await nextTick()
     if (adminPanelDisposed || !adminPanelActive) return
-    startRuntimeRefresh()
-    startCastRefresh()
+    startConnectionPolling()
+    startCatalogPolling(true)
     if (activeTab.value === 'composer') {
         startComposerPreviewWatchdog()
         scheduleComposerPreview()
     }
-    if (!nativeScenePreviewStatusTimer) {
-        refreshAdminConnectionStatus()
-        nativeScenePreviewStatusTimer = setInterval(refreshAdminConnectionStatus, 3000)
-    }
     if (isModelWorkspace.value) await renderSelectedModelPreview()
-    if (isPointMonitorWorkspace.value) startPointMonitor()
 })
 
-onDeactivated(() => {
+function suspendAdminPanel(revokeObjectUrl = false) {
     adminPanelActive = false
-    stopRuntimeRefresh()
-    stopCastRefresh()
+    stopAdminPolling()
     if (nativeScenePreviewTimer) clearTimeout(nativeScenePreviewTimer)
     nativeScenePreviewTimer = null
-    if (nativeScenePreviewStatusTimer) clearInterval(nativeScenePreviewStatusTimer)
-    nativeScenePreviewStatusTimer = null
+    nativeScenePreviewPending = null
     finishLinePreviewDrag()
     finishWorkshopMapLineDrag()
     finishWorkshopPendingLineDrag()
     cancelLineDeviceDrag()
     finishComposerLayoutPanelDrag()
-    stopPointMonitor()
     disposeComposerPreview()
-    disposeModelPreview()
-})
+    disposeModelPreview({ revokeObjectUrl })
+}
+
+onDeactivated(() => suspendAdminPanel())
 
 onUnmounted(() => {
     window.removeEventListener(FACTORY_SCOPE_CHANGE_EVENT, syncDataCenterFactory)
     window.removeEventListener(FACTORY_DIRECTORY_CHANGE_EVENT, loadMotionFactories)
     adminPanelDisposed = true
     manualDisassemblyPage.dispose()
-    adminPanelActive = false
     window.removeEventListener('beforeunload', handleUnsavedCanvasBeforeUnload)
-    if (nativeScenePreviewTimer) clearTimeout(nativeScenePreviewTimer)
-    if (nativeScenePreviewStatusTimer) clearInterval(nativeScenePreviewStatusTimer)
-    nativeScenePreviewTimer = null
-    nativeScenePreviewStatusTimer = null
-    stopRuntimeRefresh()
-    stopCastRefresh()
-    finishLinePreviewDrag()
-    finishWorkshopMapLineDrag()
-    finishWorkshopPendingLineDrag()
-    cancelLineDeviceDrag()
-    finishComposerLayoutPanelDrag()
-    stopPointMonitor()
-    disposeComposerPreview()
-    disposeModelPreview({ revokeObjectUrl: true })
+    suspendAdminPanel(true)
 })
 
 const deviceFormLines = computed(() => {
@@ -5421,11 +4548,6 @@ const selectedLineEditor = computed(() => {
 
 const selectedLineLayout = computed(() => {
     return selectedLineEditor.value ? getLineLayout(selectedLineEditor.value) : defaultLineLayout()
-})
-
-const selectedLineEditorWorkshopName = computed(() => {
-    const line = selectedLineEditor.value
-    return workshops.value.find(workshop => workshop.id === line?.workshop_id)?.name || line?.workshop_id || ''
 })
 
 const selectedLineEditorDevices = computed(() => {
@@ -5468,12 +4590,6 @@ watch(() => selectedLineEditor.value?.id, () => {
 watch(() => [...selectedLineEditorDevices.value, ...selectedLineEditorCarts.value].map(device => device.id), ids => {
     selectedLineDeviceIds.value = selectedLineDeviceIds.value.filter(id => ids.includes(id))
     if (lineDeviceDragState && lineDeviceDragState.rows.some(row => !ids.includes(row.id)) && !lineDeviceDragState.fromPool) cancelLineDeviceDrag()
-})
-
-const selectedLineWorkshopDevices = computed(() => {
-    const line = selectedLineEditor.value
-    if (!line?.workshop_id) return []
-    return sortByOrder(devices.value.filter(device => getDeviceWorkshopId(device) === line.workshop_id))
 })
 
 const selectedLineDevicePool = computed(() => {
@@ -5704,7 +4820,7 @@ function lineAdjustmentRequest() {
         units: layout.sceneUnitsPerMeter, rails: layout.rails, lanes: layout.lanes.map(({ offsetZ, ...row }) => row), geometry })
     return { key, layout: JSON.parse(JSON.stringify(layout)), measure: () => measureLineLayoutEnvelopes(line) }
 }
-const { band: lineAdjustmentMeasuredBand, pending: lineAdjustmentPending, error: lineAdjustmentError, refresh: recheckLineAdjustmentBand } = useLineAdjustmentBand(lineAdjustmentRequest)
+const { band: lineAdjustmentMeasuredBand, pending: lineAdjustmentPending } = useLineAdjustmentBand(lineAdjustmentRequest)
 const lineAdjustmentDisplayBand = computed(() => {
     const band = lineAdjustmentMeasuredBand.value
     if (!band) return null
@@ -5911,17 +5027,6 @@ async function saveSelectedLineLayout() {
     }
 }
 
-async function resetSelectedLineLayout() {
-    const selectedId = selectedLineEditor.value?.id || ''
-    finishLinePreviewDrag()
-    cancelLineDeviceDrag()
-    await Promise.all([loadLines(), loadDevices()])
-    if (selectedId && lines.value.some(line => line.id === selectedId)) {
-        selectedLineEditorId.value = selectedId
-    }
-    await reloadSavedNativeScenePreview('lines')
-}
-
 function getLineBaseZ(lineId) {
     const line = lines.value.find(item => item.id === lineId)
     if (Number(getLineLayout(line)?.version || 0) >= 2) return 0
@@ -6124,20 +5229,6 @@ function buildDeviceLayoutBindingPatch(device, type, item, line, deltaZ = 0) {
     }
 }
 
-function patchBoundDevicesForLayoutItem(type, itemId, item, line = selectedLineEditor.value, deviceIds = null, deltaZ = 0) {
-    if (!line || !item) return []
-    const boundIds = new Set(deviceIds || getDevicesBoundToLayoutItem(type, itemId, line).map(device => device.id))
-    if (!boundIds.size) return []
-    devices.value = devices.value.map(device => {
-        if (!boundIds.has(device.id)) return device
-        return {
-            ...device,
-            ...buildDeviceLayoutBindingPatch(device, type, item, line, deltaZ)
-        }
-    })
-    return [...boundIds]
-}
-
 function syncLineBoundDevicesToLayout(line = selectedLineEditor.value) {
     if (!line) return []
     const layout = getLineLayout(line)
@@ -6159,25 +5250,6 @@ function syncLineBoundDevicesToLayout(line = selectedLineEditor.value) {
     if (!patches.size) return []
     devices.value = devices.value.map(device => patches.has(device.id) ? { ...device, ...patches.get(device.id) } : device)
     return [...patches.keys()]
-}
-
-async function saveLineBoundDevices(deviceIds, line = selectedLineEditor.value) {
-    const ids = [...new Set(deviceIds || [])]
-    if (!ids.length) return { success: true, saved: 0 }
-
-    try {
-        for (const deviceId of ids) {
-            const device = getLineDeviceById(deviceId)
-            if (!device) continue
-            lineDeviceSavingId.value = device.id
-            const payload = buildDevicePayloadForSave(device, getDeviceWorkshopId(device) || line?.workshop_id)
-            const result = await adminApi.updateDeviceTransform(device.id, payload)
-            if (result?.error) return { error: result.error, device }
-        }
-        return { success: true, saved: ids.length }
-    } finally {
-        lineDeviceSavingId.value = ''
-    }
 }
 
 // Factory switching saves the live parent editors without reloading their lists:
@@ -6475,34 +5547,41 @@ function startLinePreviewDrag(type, itemId, mode, event) {
         startX: event.clientX,
         startY: event.clientY,
         startOffsetZ: numberOrDefault(item.offsetZ, 0),
-        startLength: Math.max(1, numberOrDefault(item.length, 60)),
-        boundDeviceIds: getDevicesBoundToLayoutItem(type, itemId, selectedLineEditor.value).map(device => device.id)
+        startLength: Math.max(1, numberOrDefault(item.length, 60))
     }
     document.body.classList.add('line-preview-dragging')
     window.addEventListener('pointermove', handleLinePreviewDrag)
-    window.addEventListener('pointerup', finishLinePreviewDrag, { once: true })
+    window.addEventListener('pointerup', finishLinePreviewDrag)
+    window.addEventListener('pointercancel', finishLinePreviewDrag)
 }
 
 function handleLinePreviewDrag(event) {
     const state = linePreviewDragState
-    if (!state || !selectedLineEditor.value) return
+    if (!state) return
+    if (!selectedLineEditor.value || selectedLineEditor.value.id !== state.lineId) return finishLinePreviewDrag()
     const item = findLineLayoutItem(state.type, state.itemId)
     if (!item) return
 
-    const candidate = JSON.parse(JSON.stringify(getLineLayout(selectedLineEditor.value)))
-    const draftItem = candidate[state.type === 'rail' ? 'rails' : 'lanes'].find(row => row.id === state.itemId)
+    const field = state.mode === 'move' ? 'offsetZ' : 'length'
+    let value
     if (state.mode === 'move') {
         const rawZ = state.startOffsetZ + (event.clientY - state.startY) / Math.max(1, state.rect.height) * (state.bounds.maxZ - state.bounds.minZ)
         if (state.adjustmentBand && (!lineAdjustmentDisplayBand.value || lineAdjustmentPending.value)) { finishLinePreviewDrag(); return }
-        draftItem.offsetZ = state.adjustmentBand ? clampLineAdjustment(rawZ, state.adjustmentBand) : roundLineLayoutValue(rawZ, 0.5)
+        value = state.adjustmentBand ? clampLineAdjustment(rawZ, state.adjustmentBand) : roundLineLayoutValue(rawZ, 0.5)
         if (state.adjustmentBand) lineSelectionFeedback.value = rawZ < state.adjustmentBand.minZ || rawZ > state.adjustmentBand.maxZ ? '已到红色虚线边界，不能继续靠近或远离导轨' : '在红色虚线范围内微调；保存后生效'
     } else {
         const deltaUnits = previewDeltaXToUnits(event.clientX, state)
         const signedDelta = state.mode === 'resize-left' ? -deltaUnits : deltaUnits
-        draftItem.length = Math.max(4, roundLineLayoutValue(state.startLength + signedDelta * 2, 0.5))
+        value = Math.max(4, roundLineLayoutValue(state.startLength + signedDelta * 2, 0.5))
     }
-    try { applyLineLayoutDraft(selectedLineEditor.value, candidate) }
-    catch (error) {
+    if (state.appliedValue === value && item[field] === value) return
+    const candidate = JSON.parse(JSON.stringify(getLineLayout(selectedLineEditor.value)))
+    const collection = state.type === 'rail' ? candidate.rails : candidate.lanes
+    collection.find(row => row.id === state.itemId)[field] = value
+    try {
+        applyLineLayoutDraft(selectedLineEditor.value, candidate)
+        state.appliedValue = value
+    } catch (error) {
         finishLinePreviewDrag()
         alert(error.message, { title: '产线结构未修改', type: 'warning' })
     }
@@ -6514,6 +5593,8 @@ function finishLinePreviewDrag() {
     linePreviewDragState = null
     document.body.classList.remove('line-preview-dragging')
     window.removeEventListener('pointermove', handleLinePreviewDrag)
+    window.removeEventListener('pointerup', finishLinePreviewDrag)
+    window.removeEventListener('pointercancel', finishLinePreviewDrag)
 }
 
 function resetLineDeviceDrag() {
@@ -6548,14 +5629,12 @@ function getLineDropTargets(device) {
 }
 
 function findNearestLineDropTarget(device, z) {
-    const targets = getLineDropTargets(device)
-    if (!targets.length) return null
-    return targets
-        .map(target => ({
-            ...target,
-            distance: Math.abs(numberOrDefault(target.item.offsetZ, 0) - z)
-        }))
-        .sort((a, b) => a.distance - b.distance)[0]
+    let nearest = null
+    for (const target of getLineDropTargets(device)) {
+        const distance = Math.abs(numberOrDefault(target.item.offsetZ, 0) - z)
+        if (!nearest || distance < nearest.distance) nearest = { ...target, distance }
+    }
+    return nearest
 }
 
 function findLineDropTargetFromPoint(device, event) {
@@ -6586,35 +5665,30 @@ function linePreviewItemClass(type, item) {
     }
 }
 
-function lineDeviceDragGhostStyle() {
-    return {
-        left: `${lineDeviceDrag.left}%`,
-        top: `${lineDeviceDrag.top}%`
-    }
-}
-
 function lineAlignmentGuideStyle() {
     return {
         left: `${lineDeviceDrag.alignLeft}%`
     }
 }
 
-function findLineDeviceAlignment(deviceIds, x, bounds) {
-    const candidates = [...selectedLineEditorDevices.value, ...selectedLineEditorCarts.value]
-        .filter(device => !deviceIds.includes(device.id))
-        .map(device => numberOrDefault(device.pos_x, 0))
-        .filter(Number.isFinite)
-    if (!candidates.length) return null
-
+function findLineDeviceAlignment(excluded, x, bounds) {
     const snapDistance = Math.max(0.8, (bounds.maxX - bounds.minX) * 0.012)
-    const nearest = candidates
-        .map(value => ({ value, distance: Math.abs(value - x) }))
-        .sort((a, b) => a.distance - b.distance)[0]
-    if (!nearest || nearest.distance > snapDistance) return null
-    return {
-        x: nearest.value,
-        left: linePreviewPercent(nearest.value, bounds.minX, bounds.maxX)
+    let bestDistance = Infinity
+    let nearest
+    for (const rows of [selectedLineEditorDevices.value, selectedLineEditorCarts.value]) {
+        for (const device of rows) {
+            if (excluded.has(device.id)) continue
+            const value = numberOrDefault(device.pos_x, 0)
+            const distance = Math.abs(value - x)
+            // Preserve the original device-before-cart order for ties.
+            if (distance < bestDistance) {
+                bestDistance = distance
+                nearest = value
+            }
+        }
     }
+    if (bestDistance > snapDistance || nearest === undefined) return null
+    return { x: nearest, left: linePreviewPercent(nearest, bounds.minX, bounds.maxX) }
 }
 
 function selectLineDeviceWithKeyboard(deviceId, event) {
@@ -6654,12 +5728,14 @@ function startLineDeviceDrag(deviceId, event) {
         if (toggleOffOnClick) selectedLineDeviceIds.value = selectedLineDeviceIds.value.filter(id => id !== deviceId)
         return
     }
+    const baseZ = getLineBaseZ(selectedLineEditor.value.id)
     const rows = (fromPool ? [device] : selectedLineDevices.value).map(row => ({
-        id: row.id, x: numberOrDefault(row.pos_x, 0), z: numberOrDefault(row.pos_z, 0)-getLineBaseZ(selectedLineEditor.value.id),
+        id: row.id, x: numberOrDefault(row.pos_x, 0), z: numberOrDefault(row.pos_z, 0) - baseZ,
         binding: resolveDeviceLayoutTarget(row, selectedLineEditor.value, { allowFallback: false })
     }))
     const rect = stage.getBoundingClientRect(), bounds = linePreviewBounds(selectedLineEditor.value)
     lineDeviceDragState = { deviceId, lineId: selectedLineEditor.value.id, rows, fromPool, additive, toggleOffOnClick,
+        excludedIds: new Set(rows.map(row => row.id)),
         startX: event.clientX, startY: event.clientY, moved: false, plan: [], rect, bounds,
         pointerTarget: event.currentTarget, pointerId: event.pointerId }
     event.currentTarget?.focus?.({ preventScroll: true })
@@ -6685,7 +5761,7 @@ function handleLineDeviceDrag(event) {
         : state.rows.find(row => row.id === state.deviceId).x + previewDeltaXToUnits(event.clientX, state)
     const z = previewClientYToZ(event.clientY, state)
     const target = insideStage ? findLineDropTargetFromPoint(device, event) || findNearestLineDropTarget(device, z) : null
-    const alignment = insideStage ? findLineDeviceAlignment(state.rows.map(row => row.id), x, state.bounds) : null
+    const alignment = insideStage ? findLineDeviceAlignment(state.excludedIds, x, state.bounds) : null
     if (alignment) x = alignment.x
     let message = target ? `放到 ${target.item.name}` : insideStage ? '当前没有可用的设备线或导轨' : '拖回画布后松手'
     state.plan = []
@@ -7097,6 +6173,8 @@ const selectedWorkshopMapLine = computed(() => (
     || null
 ))
 
+watch(placedWorkshopMapLines, ensureWorkshopMapLineSelection)
+
 function ensureWorkshopMapLineSelection() {
     const available = placedWorkshopMapLines.value
     if (!available.some(line => line.id === workshopMapSelectedLineId.value)) {
@@ -7257,6 +6335,11 @@ function moveWorkshopPendingLineDrag(event) {
     event.preventDefault()
 }
 
+function workshopAxisPosition(value, size, span) {
+    const limit = Math.max(0, (size - span) / 2)
+    return roundLineLayoutValue(Math.min(limit, Math.max(-limit, value)), 0.5)
+}
+
 function placePendingWorkshopMapLine(lineId, clientX, clientY) {
     const line = pendingWorkshopMapLines.value.find(item => item.id === lineId)
     const stage = workshopMapStageRef.value
@@ -7280,11 +6363,9 @@ function placePendingWorkshopMapLine(lineId, clientX, clientY) {
     const pointerY = Number.isFinite(clientY) ? clientY : rect.top + rect.height / 2
     const rawX = ((pointerX - rect.left) / Math.max(1, rect.width) - 0.5) * workshopWidth
     const rawZ = ((pointerY - rect.top) / Math.max(1, rect.height) - 0.5) * workshopDepth
-    const limitX = Math.max(0, (workshopWidth - bounds.width) / 2)
-    const limitZ = Math.max(0, (workshopDepth - bounds.depth) / 2)
     const layout = getLineLayout(line)
-    layout.transform.x = roundLineLayoutValue(Math.min(limitX, Math.max(-limitX, rawX)), 0.5)
-    layout.transform.z = roundLineLayoutValue(Math.min(limitZ, Math.max(-limitZ, rawZ)), 0.5)
+    layout.transform.x = workshopAxisPosition(rawX, workshopWidth, bounds.width)
+    layout.transform.z = workshopAxisPosition(rawZ, workshopDepth, bounds.depth)
     layout.placementPending = false
     touchLineLayout(line)
     workshopMapPlacementHintLineId.value = ''
@@ -7330,16 +6411,6 @@ function startWorkshopPendingLineDrag(event, line) {
     updateWorkshopPendingLineGhost(event.clientX, event.clientY)
 }
 
-async function openLinePlacement(line) {
-    if (!line?.id || !line.workshop_id) return
-    selectedWorkshopEditorId.value = line.workshop_id
-    workshopMapPlacementHintLineId.value = line.id
-    await selectAdminTab('composer')
-    arrangementLayer.value = 'workshop'; arrangementView.value = 'plan'
-    await nextTick()
-    adminContentRef.value?.scrollTo({ top: 0, behavior: 'smooth' })
-}
-
 function previewWorkshopMapLine(line = selectedWorkshopMapLine.value) {
     if (!line || isLinePlacementPending(line)) return
     touchLineLayout(line)
@@ -7355,10 +6426,11 @@ function moveWorkshopMapLine(event) {
     const bounds = workshopLineRotatedBounds(line)
     const deltaX = (event.clientX - state.clientX) / Math.max(1, state.stageWidth) * state.workshopWidth
     const deltaZ = (event.clientY - state.clientY) / Math.max(1, state.stageHeight) * state.workshopDepth
-    const limitX = Math.max(0, (state.workshopWidth - bounds.width) / 2)
-    const limitZ = Math.max(0, (state.workshopDepth - bounds.depth) / 2)
-    layout.transform.x = roundLineLayoutValue(Math.min(limitX, Math.max(-limitX, state.startX + deltaX)), 0.5)
-    layout.transform.z = roundLineLayoutValue(Math.min(limitZ, Math.max(-limitZ, state.startZ + deltaZ)), 0.5)
+    const x = workshopAxisPosition(state.startX + deltaX, state.workshopWidth, bounds.width)
+    const z = workshopAxisPosition(state.startZ + deltaZ, state.workshopDepth, bounds.depth)
+    if (layout.transform.x === x && layout.transform.z === z) return
+    layout.transform.x = x
+    layout.transform.z = z
     previewWorkshopMapLine(line)
 }
 
@@ -7400,37 +6472,6 @@ function startWorkshopMapLineDrag(event, line) {
     window.addEventListener('pointermove', moveWorkshopMapLine)
     window.addEventListener('pointerup', finishWorkshopMapLineDrag)
     window.addEventListener('pointercancel', finishWorkshopMapLineDrag)
-}
-
-async function saveWorkshopMapLayout() {
-    const workshop = selectedWorkshopEditor.value
-    const targetLines = placedWorkshopMapLines.value
-    if (!workshop || !targetLines.length) return
-    workshopMapSaving.value = true
-    try {
-        for (const line of targetLines) {
-            const layout = normalizeLineLayout(getLineLayout(line))
-            const result = await adminApi.updateLinePlacement(line.id, layout)
-            if (result?.error || !result?.success) throw new Error(result?.error || `${line.name} 保存失败`)
-        }
-        await loadLines()
-        ensureWorkshopMapLineSelection()
-        await reloadSavedNativeScenePreview('spatial')
-        await alert(`${workshop.name} 的 ${targetLines.length} 条产线位置已保存`, { title: '布局保存成功', type: 'success' })
-    } catch (error) {
-        await alert(error.message || '保存车间产线布局失败', { title: '保存失败', type: 'danger' })
-    } finally {
-        workshopMapSaving.value = false
-    }
-}
-
-async function resetWorkshopMapLayout() {
-    finishWorkshopMapLineDrag()
-    finishWorkshopPendingLineDrag()
-    workshopMapPlacementHintLineId.value = ''
-    await loadLines()
-    ensureWorkshopMapLineSelection()
-    await reloadSavedNativeScenePreview('spatial')
 }
 
 
@@ -7620,7 +6661,7 @@ async function openAdminSetupStep(step) {
 
 <template>
     <SaveFeedbackToast />
-    <div class="admin-container" data-admin-workspace :class="{ 'unity-embedded': isUnityEmbedded, 'unity-dashboard-tab': isUnityEmbedded && unityHostState.attached && !unityHostState.adminVisible, 'nav-collapsed': isAdminNavCollapsed, 'composer-active': activeTab === 'composer', 'line-planner-active': isArrangementLinePlan, 'manual-layout-active': activeTab === 'disassembly-layout', 'animation-active': activeTab === 'model-animations' }">
+    <div class="admin-container" data-admin-workspace :class="{ 'unity-embedded': isUnityEmbedded, 'unity-dashboard-tab': chromeOnly, 'nav-collapsed': isAdminNavCollapsed, 'composer-active': activeTab === 'composer', 'line-planner-active': isArrangementLinePlan, 'manual-layout-active': activeTab === 'disassembly-layout', 'animation-active': activeTab === 'model-animations' }">
         <AdminWindowChrome v-if="isUnityEmbedded" @state="Object.assign(unityHostState, $event)" @before-dashboard="flushDashboardViewPreview" />
         <!-- 顶部工具栏 -->
         <header class="admin-header" aria-label="后台工具栏">
@@ -8979,7 +8020,7 @@ async function openAdminSetupStep(step) {
                             >
                                 <div class="widget-live-preview-header">
                                     <div>
-                                        <strong>实时预览</strong>
+                                        <strong>样式预览 · 示例数据，非现场读数</strong>
                                         <span>{{ hoveredPreviewWidget.title || hoveredPreviewWidget.id }}</span>
                                     </div>
                                     <small>{{ getWidgetPreviewModeLabel(hoveredPreviewWidget) }}</small>
@@ -9413,6 +8454,7 @@ async function openAdminSetupStep(step) {
                                 <option value="good">正常</option>
                                 <option value="stale">过期</option>
                                 <option value="bad">采集异常</option>
+                                <option value="unknown">未知</option>
                             </select>
                         </label>
                         <div class="point-monitor-actions">
@@ -9456,6 +8498,7 @@ async function openAdminSetupStep(step) {
                                         <span class="point-quality-pill" :class="'quality-' + (point.quality || 'bad')">
                                             {{ formatQualityLabel(point.quality) }}
                                         </span>
+                                        <small v-if="point.quality !== 'good' && point.qualityReason" class="point-quality-reason">{{ point.qualityReason }}</small>
                                     </td>
                                     <td>{{ point.plc_address || point.plc_tag || '-' }}</td>
                                     <td>{{ point.data_type || '-' }}</td>
@@ -10597,13 +9640,9 @@ async function openAdminSetupStep(step) {
 .tab-content h2 { margin: 0 0 6px 0; font-size: calc(24px * var(--admin-font-scale, 1)); color: #1d1d1f; font-weight: 600; letter-spacing: -0.5px; }
 .desc { color: #86868b; font-size: calc(14px * var(--admin-font-scale, 1)); margin-bottom: 28px; }
 .factory-hierarchy-note { margin: 0 0 18px; padding: 15px 17px; background: #f7f9fc; border: 1px solid #e3e8ef; border-radius: 10px; }
-.factory-hierarchy-chain { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; color: #40536f; font-size: calc(11px * var(--admin-font-scale, 1)); font-weight: 600; }
-.factory-hierarchy-chain span { padding: 6px 9px; background: #fff; border: 1px solid #e1e7ef; border-radius: 6px; }
-.factory-hierarchy-chain i { color: #9ba7b8; font-size: calc(12px * var(--admin-font-scale, 1)); font-style: normal; }
 .factory-hierarchy-note p { margin: 10px 0 0; color: #7a879a; font-size: calc(11px * var(--admin-font-scale, 1)); line-height: 1.65; }
 .factory-hierarchy-note p strong { color: #52637b; }
 .factory-network-panel { margin-top: 16px; padding: 22px; background: #fff; border: 1px solid #e2e7ee; border-radius: 11px; }
-.factory-network-appearance { margin-top: 18px; }
 .map-design-details{margin:0 0 16px;border:1px solid #d9dee7;border-radius:12px;background:#fff;overflow:hidden}.map-design-details>summary{display:flex;align-items:center;gap:14px;padding:15px 18px;color:#1d2939;font-weight:700;cursor:pointer;list-style:none}.map-design-details>summary::-webkit-details-marker{display:none}.map-design-details>summary::before{content:'▸';color:#667085;transition:transform .16s}.map-design-details[open]>summary::before{transform:rotate(90deg)}.map-design-details>summary span{color:#667085;font-size:calc(12px * var(--admin-font-scale, 1));font-weight:400}.map-design-details .group-appearance-admin{margin:0;border:0;border-top:1px solid #e4e7ec;border-radius:0}
 .users-management-tab > .desc { margin-bottom: 18px; }
 .secondary-page-nav-shell {
@@ -10771,10 +9810,6 @@ async function openAdminSetupStep(step) {
     gap: 10px;
     flex-wrap: wrap;
 }
-.line-planner-guidance {
-    background: #f8fafb;
-    border-bottom: 1px solid rgba(25, 33, 38, 0.07);
-}
 /* Compact top configuration; the canvas always owns the full width. */
 .line-planner-layout { display: flex; flex-direction: column; min-width: 0; min-height: calc(100vh - 220px); }
 .line-planner-preview { flex: 1; min-width: 0; }
@@ -10786,75 +9821,6 @@ async function openAdminSetupStep(step) {
 }
 .admin-container.unity-embedded .line-planner-layout {
     min-height: calc(100vh - 266px);
-}
-.line-placement-pending-card {
-    display: flex;
-    width: 100%;
-    min-height: 104px;
-    padding: 16px;
-    align-items: center;
-    gap: 14px;
-    color: #713b00;
-    text-align: left;
-    background: linear-gradient(135deg, #fffaf0, #fff1d2);
-    border: 1px solid #f5b544;
-    border-radius: 12px;
-    box-shadow: 0 8px 24px rgba(181, 105, 0, .11);
-    cursor: pointer;
-    transition: transform .16s ease, border-color .16s ease, box-shadow .16s ease;
-}
-.line-placement-pending-card:hover {
-    border-color: #dc8b00;
-    box-shadow: 0 11px 28px rgba(181, 105, 0, .18);
-    transform: translateY(-1px);
-}
-.line-placement-pending-icon {
-    display: grid;
-    flex: 0 0 46px;
-    width: 46px;
-    height: 46px;
-    place-items: center;
-    color: #fff;
-    background: #e58b00;
-    border-radius: 13px;
-    box-shadow: 0 7px 16px rgba(205, 116, 0, .24);
-}
-.line-placement-pending-icon svg { width: 25px; height: 25px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
-.line-placement-pending-copy { display: flex; min-width: 0; flex: 1; flex-direction: column; gap: 6px; }
-.line-placement-pending-copy strong { color: #6b3500; font-size: calc(15px * var(--admin-font-scale, 1)); }
-.line-placement-pending-copy small { color: #936222; font-size: calc(11px * var(--admin-font-scale, 1)); line-height: 1.55; }
-.line-placement-pending-action { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 6px; color: #9a5500; font-size: calc(12px * var(--admin-font-scale, 1)); font-weight: 800; }
-.line-placement-pending-action b { font-size: calc(17px * var(--admin-font-scale, 1)); }
-.line-flow-hint {
-    min-width: 0;
-    color: #77818a;
-    font-size: calc(12px * var(--admin-font-scale, 1));
-    line-height: 1.45;
-    text-align: right;
-    overflow-wrap: anywhere;
-}
-.line-flow-controls {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 8px;
-}
-.line-flow-btn {
-    min-height: 34px;
-    color: #46545e;
-    background: #eef1f4;
-    border: 1px solid rgba(25, 33, 38, 0.10);
-    border-radius: 8px;
-    cursor: pointer;
-    font-size: calc(13px * var(--admin-font-scale, 1));
-    font-weight: 700;
-}
-.line-flow-btn:hover {
-    background: #ffffff;
-}
-.line-flow-btn.active {
-    color: #ffffff;
-    background: #245c7a;
-    border-color: #245c7a;
 }
 .line-planner-preview {
     position: relative;
@@ -10889,7 +9855,6 @@ async function openAdminSetupStep(step) {
     background-size: 34px 34px;
     box-shadow: inset 0 0 0 1px rgba(255,255,255,.62);
 }
-.line-adjustment-notice{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;padding:10px 14px;margin:10px 12px 0;border:1px solid #f0d1d3;border-radius:8px;background:#fff8f8;color:#9d3f45;font-size:calc(13px * var(--admin-font-scale,1));line-height:1.6}
 .line-preview-stage::before {
     content: '';
     position: absolute;
@@ -11391,22 +10356,6 @@ async function openAdminSetupStep(step) {
 .line-device-pool-dock.collapsed {
     max-width: none;
 }
-.line-device-pool-tab {
-    pointer-events: auto;
-    min-height: 38px;
-    padding: 0 14px;
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    color: #ffffff;
-    background: #245c7a;
-    border: 1px solid rgba(25, 33, 38, 0.10);
-    border-radius: 999px;
-    box-shadow: 0 12px 28px rgba(38, 50, 58, .20);
-    font-size: calc(13px * var(--admin-font-scale, 1));
-    font-weight: 700;
-    cursor: pointer;
-}
 .line-device-pool-dock:not(.collapsed) .line-device-pool-title {
     cursor: move;
     touch-action: none;
@@ -11414,15 +10363,6 @@ async function openAdminSetupStep(step) {
 .line-device-pool-dock.collapsed .line-device-pool-tab {
     cursor: move;
     touch-action: none;
-}
-.line-device-pool-grip {
-    width: 14px;
-    height: 14px;
-    flex: 0 0 auto;
-    opacity: .62;
-    background:
-        radial-gradient(currentColor 1px, transparent 1.5px) 0 0 / 6px 6px,
-        radial-gradient(currentColor 1px, transparent 1.5px) 3px 3px / 6px 6px;
 }
 .line-device-pool {
     pointer-events: auto;
@@ -11530,29 +10470,6 @@ async function openAdminSetupStep(step) {
     font-weight: 600;
 }
 
-.composer-tab {
-    height: calc(100vh - 94px);
-    padding: 0;
-    display: grid;
-    grid-template-columns: minmax(300px, 340px) minmax(0, 1fr);
-    overflow: hidden;
-    background: #eef0f1;
-}
-.composer-tab.preview-wide {
-    grid-template-columns: minmax(0, 1fr);
-}
-.composer-tab.preview-wide .composer-editor {
-    display: none;
-}
-
-.composer-editor {
-    min-width: 0;
-    overflow-y: auto;
-    padding: 18px;
-    background: #fbfbfd;
-    border-right: 1px solid rgba(0, 0, 0, 0.08);
-}
-
 .composer-section {
     padding: 16px;
     margin-bottom: 12px;
@@ -11565,52 +10482,13 @@ async function openAdminSetupStep(step) {
 .composer-section h2 { font-size: calc(22px * var(--admin-font-scale, 1)); }
 .composer-section h3 { margin: 0 0 12px; font-size: calc(15px * var(--admin-font-scale, 1)); color: #1d1d1f; }
 .composer-section .desc { margin-bottom: 16px; line-height: 1.5; }
-.native-live-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    margin-bottom: 14px;
-}
 .native-live-help {
     display: block;
     color: #6e6e73;
     font-size: calc(11px * var(--admin-font-scale, 1));
     line-height: 1.5;
 }
-
-.composer-stat-grid {
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 8px;
-}
-
-.composer-stat-grid div {
-    padding: 10px;
-    background: #f5f5f7;
-    border-radius: 8px;
-}
-
-.composer-stat-grid span {
-    display: block;
-    color: #86868b;
-    font-size: calc(12px * var(--admin-font-scale, 1));
-}
-
-.composer-stat-grid strong {
-    display: block;
-    margin-top: 4px;
-    color: #1d1d1f;
-    font-size: calc(18px * var(--admin-font-scale, 1));
-}
-
-.composer-select { width: 100%; margin-bottom: 12px; }
 .composer-line-list, .composer-device-list { display: grid; gap: 8px; }
-.composer-action-row {
-    display: grid;
-    gap: 8px;
-    margin-top: 10px;
-}
 
 .line-pill, .device-pill {
     width: 100%;
@@ -11667,29 +10545,6 @@ async function openAdminSetupStep(step) {
     overflow: hidden;
     white-space: nowrap;
     text-overflow: ellipsis;
-}
-
-.device-pill-cancel {
-    display: inline-grid;
-    width: 18px;
-    height: 18px;
-    margin-left: 6px;
-    place-items: center;
-    color: #ffffff;
-    background: #0071e3;
-    border-radius: 50%;
-    font-size: calc(14px * var(--admin-font-scale, 1));
-    font-style: normal;
-    line-height: 1;
-    vertical-align: -2px;
-}
-
-.composer-empty {
-    padding: 14px;
-    color: #86868b;
-    background: #f5f5f7;
-    border-radius: 8px;
-    text-align: center;
 }
 
 .composer-form {
@@ -12436,20 +11291,14 @@ button:enabled:active {
 .voice-rule-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
 .voice-modal-actions { justify-content: space-between; }
 .muted-cell { color: #86868b; font-size: calc(12px * var(--admin-font-scale, 1)); }
-.points-subpage-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; border-bottom: 1px solid #dce4ee; }
-.points-subpage-tabs button { padding: 10px 16px; border: 0; border-bottom: 3px solid transparent; background: transparent; color: #6e7d90; font: inherit; font-size: calc(20px * var(--admin-font-scale, 1)); font-weight: 650; cursor: pointer; }
-.points-subpage-tabs button.active { color: #2459a2; border-bottom-color: #356bc4; background: #f1f6fe; }
-.points-subpage-tabs button:focus-visible { outline: 2px solid #356bc4; outline-offset: -2px; border-radius: 6px 6px 0 0; }
 .points-filter-toolbar { margin-bottom: 20px; align-items: flex-end; flex-wrap: wrap; gap: 12px; }
 .points-filter-actions { display: flex; flex-wrap: wrap; gap: 10px; }
 .points-savebar { display: flex; justify-content: flex-end; align-items: center; margin-top: 15px; }
 .point-alarm-help { margin: 0 0 12px; color: #6e6e73; font-size: calc(12px * var(--admin-font-scale, 1)); line-height: 1.65; overflow-wrap: anywhere; }
-.collapse-chevron { width: 18px; height: 18px; fill: none; stroke: #6e6e73; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; transition: transform 180ms ease; }
 .section-collapse-enter-active,
 .section-collapse-leave-active { transition: opacity 170ms ease, transform 170ms ease; }
 .section-collapse-enter-from,
 .section-collapse-leave-to { opacity: 0; transform: translateY(-6px); }
-.plc-status-table { min-width: 980px; margin-bottom: 0; }
 .point-monitor-controls {
     display: flex;
     flex-wrap: wrap;
@@ -12562,6 +11411,15 @@ button:enabled:active {
     white-space: pre-line;
 }
 .realtime-points-table { min-width: 1180px; margin-bottom: 0; }
+.realtime-points-table .point-quality-reason {
+    display: block;
+    margin-top: 4px;
+    min-width: 12em;
+    max-width: 20em;
+    color: #794600;
+    white-space: normal;
+    line-height: 1.4;
+}
 .realtime-points-table .point-monitor-device-name { white-space: nowrap; }
 .realtime-points-table .point-monitor-read-time { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .point-value-cell {
@@ -12590,18 +11448,6 @@ button:enabled:active {
 }
 .model-hover-trigger:focus-visible { outline: 2px solid #5685ef; outline-offset: 4px; border-radius: 3px; }
 .model-hover-trigger strong, .model-hover-trigger small { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.model-name-cell strong {
-    color: #1d1d1f;
-    font-size: calc(13px * var(--admin-font-scale, 1));
-    font-weight: 600;
-    line-height: 1.4;
-}
-.model-name-cell small {
-    color: #86868b;
-    font-family: SFMono-Regular, Consolas, Monaco, monospace;
-    font-size: calc(11px * var(--admin-font-scale, 1));
-    line-height: 1.4;
-}
 .plc-status-pill {
     display: inline-flex;
     align-items: center;
@@ -12623,14 +11469,6 @@ button:enabled:active {
     font-size: calc(12px * var(--admin-font-scale, 1));
     line-height: 1.35;
     max-width: 260px;
-}
-.plc-meta-lines {
-    display: grid;
-    gap: 2px;
-    margin-top: 6px;
-    color: #86868b;
-    font-size: calc(12px * var(--admin-font-scale, 1));
-    line-height: 1.35;
 }
 .plc-connected { color: #1b6b3a; background: rgba(52, 199, 89, 0.12); border-color: rgba(52, 199, 89, 0.24); }
 .plc-connecting, .plc-idle { color: #6c5800; background: rgba(255, 204, 0, 0.14); border-color: rgba(255, 204, 0, 0.24); }
@@ -12712,17 +11550,6 @@ button:enabled:active {
     inset: 0;
     transform-origin: 0 0;
     transition: transform .16s ease;
-}
-.widget-live-preview-stage {
-    position: relative;
-    aspect-ratio: 16 / 9;
-    min-height: 360px;
-    overflow: hidden;
-    background:
-        linear-gradient(rgba(255,255,255,0.035) 1px, transparent 1px) 0 0 / calc(100% / 24) calc(100% / 12),
-        linear-gradient(90deg, rgba(255,255,255,0.035) 1px, transparent 1px) 0 0 / calc(100% / 24) calc(100% / 12),
-        radial-gradient(circle at 50% 34%, rgba(80, 115, 128, 0.26), transparent 48%),
-        #0f151a;
 }
 .widget-preview-slot {
     position: absolute;
@@ -13071,11 +11898,6 @@ button:enabled:active {
     min-height: 150px;
     line-height: 1.45;
 }
-.widget-create-row {
-    display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start;
-    padding: 20px; margin-top: 20px; border: 1px dashed rgba(0, 0, 0, 0.15);
-    background: #fbfbfd; border-radius: 12px;
-}
 
 .device-group { margin-bottom: 44px; }
 .group-title { color: #1d1d1f; font-size: calc(17px * var(--admin-font-scale, 1)); margin-bottom: 18px; font-weight: 600; padding-left: 12px; border-left: 4px solid #0071e3; }
@@ -13263,13 +12085,6 @@ button:enabled:active {
 }
 .app-dialog-actions .btn-discard-switch { border-color: #efd0b5; background: #fff8f1; color: #9a551d; }
 .app-dialog-actions .btn-discard-switch:hover { border-color: #dfac7b; background: #fff0e1; }
-
-.upload-area {
-    margin-bottom: 28px; padding: 32px; border: 2px dashed rgba(0, 0, 0, 0.1);
-    border-radius: 16px; text-align: center; background: #fbfbfd;
-    transition: border-color 0.25s ease;
-}
-.upload-area:hover { border-color: #0071e3; }
 .model-library-layout {
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(360px, 420px);
@@ -13299,8 +12114,6 @@ button:enabled:active {
 .model-selection-actions > div { display: flex; min-width: 0; margin-right: auto; flex-direction: column; gap: 2px; }
 .model-selection-actions span { color: #86868b; font-size: calc(10px * var(--admin-font-scale, 1)); }
 .model-selection-actions strong { overflow: hidden; color: #1d1d1f; font-size: calc(13px * var(--admin-font-scale, 1)); text-overflow: ellipsis; white-space: nowrap; }
-.model-environment-note { color: #5e6f86; font-size: calc(11px * var(--admin-font-scale, 1)); line-height: 1.45; }
-.model-environment-badge { flex: 0 0 auto; padding: 6px 10px; color: #155e75; background: #e0f2fe; border: 1px solid #bae6fd; border-radius: 999px; font-size: calc(11px * var(--admin-font-scale, 1)); font-weight: 600; }
 .model-library-layout .upload-area {
     display: flex;
     align-items: center;
@@ -13387,95 +12200,10 @@ button:enabled:active {
     font-size: calc(12px * var(--admin-font-scale, 1));
     line-height: 1.5;
 }
-.inspection-stage-toolbar {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    margin-bottom: 14px;
-    padding: 10px;
-    background: #f7f7f9;
-    border: 1px solid rgba(0, 0, 0, .06);
-    border-radius: 10px;
-}
-.inspection-stage-toolbar .inline-check { margin-right: auto; }
-.inspection-stage-toolbar > button {
-    min-height: 34px;
-    padding: 0 13px;
-    color: #515154;
-    background: #fff;
-    border: 1px solid #d9d9de;
-    border-radius: 8px;
-    cursor: pointer;
-}
-.inspection-stage-toolbar > button.active { color: #fff; background: #1d1d1f; border-color: #1d1d1f; }
-.model-inspection-settings {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 12px;
-    margin-bottom: 14px;
-}
-.model-inspection-settings > label,
-.inspection-config-card > label,
-.inspection-camera-grid label {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    color: #515154;
-    font-size: calc(12px * var(--admin-font-scale, 1));
-}
-.model-inspection-settings input[type="range"] { width: 100%; }
-.inspection-config-card {
-    min-width: 0;
-    margin-bottom: 14px;
-    padding: 14px;
-    background: #fbfbfd;
-    border: 1px solid rgba(0, 0, 0, .07);
-    border-radius: 10px;
-}
-.inspection-node-picker { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
-.inspection-node-chips { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 10px; }
-.inspection-node-chips > button { display: inline-flex; align-items: center; gap: 7px; max-width: 100%; padding: 6px 8px; color: #344054; background: #fff; border: 1px solid #d9d9de; border-radius: 999px; cursor: pointer; }
-.inspection-node-chips span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.inspection-node-chips i { color: #d92d20; font-style: normal; }
-.inspection-node-chips small { color: #86868b; }
-.inspection-camera-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
-.inspection-camera-grid .inspection-config-card { display: grid; gap: 10px; }
 .property-grid.three { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
-.inspection-part-form .wide-form-section { grid-column: 1 / -1; }
-.model-binding-table td > strong,
-.model-binding-table td > small { display: block; }
-.model-binding-table td > small { margin-top: 3px; color: #86868b; }
-.model-binding-form {
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 12px;
-    margin-bottom: 16px;
-}
-.model-binding-form label {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    color: #515154;
-    font-size: calc(12px * var(--admin-font-scale, 1));
-    font-weight: 500;
-}
-.model-binding-form label:first-child {
-    grid-column: span 2;
-}
 
 .model-node-picker {
     min-width: 0;
-}
-.model-node-tools {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    gap: 8px;
-    align-items: center;
-}
-.node-filter-toggle {
-    min-height: 38px;
-    white-space: nowrap;
-    background: #ffffff;
 }
 .field-hint {
     color: #86868b;
@@ -13485,47 +12213,6 @@ button:enabled:active {
 .color-input {
     height: 38px;
     padding: 4px;
-}
-.model-binding-actions {
-    grid-column: 1 / -1;
-    display: flex;
-    gap: 10px;
-    justify-content: flex-end;
-}
-.model-binding-table {
-    margin-bottom: 10px;
-}
-.model-binding-table td {
-    padding-top: 10px;
-    padding-bottom: 10px;
-}
-.model-binding-row {
-    cursor: pointer;
-}
-.model-binding-row:hover {
-    background: rgba(0, 113, 227, 0.04);
-}
-.model-binding-row.active {
-    background: rgba(0, 113, 227, 0.08);
-    box-shadow: inset 3px 0 0 #0071e3;
-}
-.model-binding-bottom-actions {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    margin: 10px 0 8px;
-    padding: 12px 14px;
-    color: #68686d;
-    background: #fbfbfd;
-    border: 1px solid rgba(0, 0, 0, 0.06);
-    border-radius: 10px;
-    font-size: calc(12px * var(--admin-font-scale, 1));
-}
-.model-binding-status {
-    min-height: 18px;
-    color: #68686d;
-    font-size: calc(12px * var(--admin-font-scale, 1));
 }
 .model-preview-panel {
     position: sticky;
@@ -13537,13 +12224,6 @@ button:enabled:active {
     background: #ffffff;
 }
 .inspection-workspace { grid-template-columns: minmax(0, 1.45fr) minmax(360px, 1fr); }
-.inspection-preview-panel { background: #11232f; border-color: #2c4655; }
-.inspection-preview-panel .model-preview-header { background: #162d3b; border-color: #2c4655; }
-.inspection-preview-panel .model-preview-title strong { color: #e4f1f6; }
-.inspection-preview-panel .model-preview-title span { color: #95b7c8; }
-.inspection-preview-panel .model-preview-mode-badge { background: #214e60; color: #b6e3ed; border-color: #326376; }
-.inspection-preview-panel .model-preview-stage { height: min(76vh, 820px); min-height: 560px; background: #11232f; }
-.inspection-preview-panel .model-preview-footer { color: #91afbd; background: #132936; border-color: #2c4655; }
 /* Teleported stage also works in the WebView2 host when fullscreen is unavailable. */
 .model-preview-stage.is-model-fullscreen,
 .model-preview-stage:fullscreen { position:fixed; inset:0; width:100vw; height:100dvh; min-height:0; max-height:none; z-index:20000; border-radius:0; }
@@ -13601,48 +12281,14 @@ button:enabled:active {
 .animation-workspace .model-binding-header h3 { margin: 0; }
 .animation-workspace .model-binding-header p { display: none; }
 .animation-workspace .model-binding-header .btn { padding: 8px 12px; font-size: calc(12px * var(--admin-font-scale, 1)); }
-.motion-panel-tabs { display: flex; flex: 0 0 auto; gap: 4px; padding: 4px; border-radius: 9px; background: #f0f3f8; }
 .cleaner-process-actions { flex: 0 0 auto; padding: 9px; border: 1px solid #dcecf4; border-radius: 9px; background: #f4fafd; }
 .cleaner-process-actions > div:first-child { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 7px; }
 .cleaner-process-actions strong { font-size: calc(11px * var(--admin-font-scale, 1)); color: #3c7596; }
 .cleaner-process-actions strong span { margin-left: 4px; color: #77a3b9; }
 .cleaner-process-actions small { font-size: calc(9px * var(--admin-font-scale, 1)); color: #87a4b5; }
-.cleaner-process-action-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; }
-.cleaner-process-action-grid button { display: flex; align-items: center; justify-content: space-between; gap: 4px; min-width: 0; padding: 7px; border: 1px solid #dce9ef; border-radius: 6px; background: white; color: #3d7998; cursor: pointer; font-size: calc(10px * var(--admin-font-scale, 1)); }
-.cleaner-process-action-grid button:hover { background: #e5f4fd; border-color: #8bc9e4; }
-.cleaner-process-action-grid button[aria-pressed="true"] { background: #e5f4fd; border-color: #8bc9e4; }
 .animation-workspace .inline-process-panel { overflow: hidden; }
-.cleaner-process-action-grid button small { font-size: calc(8px * var(--admin-font-scale, 1)); white-space: nowrap; }
-.motion-panel-tabs button { flex: 1; padding: 8px; border: 0; border-radius: 6px; background: transparent; color: #6a778b; font-size: calc(12px * var(--admin-font-scale, 1)); font-weight: 600; cursor: pointer; }
-.motion-panel-tabs button.active { background: #fff; color: #2464d5; box-shadow: 0 1px 4px #243b5712; }
-.motion-panel-tabs span { margin-left: 5px; font-size: calc(11px * var(--admin-font-scale, 1)); color: #7b8ca6; }
-.motion-binding-browser { display: flex; flex: 1; flex-direction: column; gap: 10px; min-height: 0; }
-.motion-list-tools { display: flex; flex: 0 0 auto; gap: 7px; }
-.motion-list-tools .input { flex: 1; min-width: 0; padding: 8px 10px; font-size: calc(12px * var(--admin-font-scale, 1)); }
-.motion-list-tools .btn { flex: 0 0 auto; padding: 8px 10px; font-size: calc(12px * var(--admin-font-scale, 1)); }
-.motion-binding-cards { display: grid; flex: 1; grid-template-rows: repeat(4, minmax(0, 1fr)); gap: 8px; min-height: 0; }
-.motion-binding-card { display: flex; min-width: 0; min-height: 0; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid #e3e9f0; border-radius: 10px; background: #fff; transition: background .15s, border-color .15s; }
-.motion-binding-card:hover { border-color: #a4bff3; }
-.motion-binding-card.active { background: #eef5ff; border-color: #6d9ded; box-shadow: inset 3px 0 #397ee5; }
-.motion-binding-select { display: grid; flex: 1; gap: 5px; min-width: 0; padding: 0; border: 0; background: transparent; text-align: left; color: #263950; cursor: pointer; }
-.motion-binding-select strong, .motion-binding-select code { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.motion-binding-select strong { font-size: calc(13px * var(--admin-font-scale, 1)); font-weight: 600; }
-.motion-binding-select code { padding: 0; background: transparent; color: #71829a; font-size: calc(10px * var(--admin-font-scale, 1)); }
-.motion-binding-select small { color: #7e8ba0; font-size: calc(10px * var(--admin-font-scale, 1)); }
-.motion-card-actions { display: grid; grid-template-columns: repeat(2, auto); gap: 5px; flex: 0 0 auto; }
-.motion-card-actions .btn { padding: 5px 7px; font-size: calc(11px * var(--admin-font-scale, 1)); }
-.motion-card-actions .btn-danger { grid-column: 2; }
-.motion-list-empty { grid-row: 1 / -1; align-self: center; text-align: center; color: #8390a2; font-size: calc(12px * var(--admin-font-scale, 1)); }
-.motion-pagination { display: flex; flex: 0 0 auto; justify-content: space-between; align-items: center; gap: 8px; padding-top: 8px; border-top: 1px solid #edf0f5; }
-.motion-pagination > span { font-size: calc(11px * var(--admin-font-scale, 1)); color: #7a899e; white-space: nowrap; }
-.motion-pagination > div { display: flex; align-items: center; gap: 5px; }
-.motion-pagination .btn { padding: 6px 8px; font-size: calc(11px * var(--admin-font-scale, 1)); }
-.motion-pagination select { max-width: 52px; padding: 5px; border: 1px solid #d6e0ef; border-radius: 6px; background: white; color: #39526c; font-size: calc(12px * var(--admin-font-scale, 1)); }
 .animation-workspace .model-binding-status { flex: 0 0 auto; min-height: 16px; max-height: 34px; overflow: hidden; font-size: calc(11px * var(--admin-font-scale, 1)); line-height: 1.5; }
 .animation-workspace .motion-editor-body { flex: 1; min-height: 0; overflow: auto; padding-right: 3px; }
-.motion-form-steps { display: flex; gap: 6px; margin-bottom: 12px; }
-.motion-form-steps .btn { flex: 1; padding: 7px; }
-.motion-form-steps .active { color: #2464d5; background: #eef5ff; border-color: #9dbcf1; }
 .animation-workspace .model-binding-form { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .animation-workspace .model-binding-form .model-node-picker { grid-column: 1 / -1; }
 .animation-workspace .model-binding-form label { min-width: 0; }
@@ -13767,12 +12413,10 @@ button:enabled:active {
     margin: 0 0 20px 0; font-size: calc(16px * var(--admin-font-scale, 1)); color: #1d1d1f; font-weight: 600;
     padding-bottom: 12px; border-bottom: 1px solid rgba(0, 0, 0, 0.06);
 }
-.scene-basic-note { margin: -8px 0 18px; padding: 11px 13px; color: #6e6e73; background: #f5f5f7; border-radius: 9px; font-size: calc(12px * var(--admin-font-scale, 1)); line-height: 1.55; }
 .settings-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
 .settings-grid label { display: flex; flex-direction: column; gap: 8px; font-size: calc(13px * var(--admin-font-scale, 1)); color: #515154; font-weight: 500; }
 .render-profile-hint { margin-top: 16px; }
 .render-profile-hint p { margin: 4px 0; }
-.render-custom-grid { margin-top: 18px; padding-top: 18px; border-top: 1px solid #e5e5e7; }
 .checkbox-line { display: flex; align-items: center; gap: 8px; min-height: 38px; font-weight: 400; }
 .database-production-notice { margin: 16px 0 0; padding: 11px 13px; color: #173f2b; background: #edf8f1; border-left: 3px solid #24834f; font-size: calc(13px * var(--admin-font-scale, 1)); line-height: 1.55; }
 .license-settings-panel { margin-bottom: 18px; }
@@ -14072,10 +12716,6 @@ button:enabled:active {
     .admin-container.line-planner-active .nav-collapse-btn {
         left: 50px;
     }
-    .line-transform-grid,
-    .line-flow-controls {
-        grid-template-columns: 1fr;
-    }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -14184,15 +12824,6 @@ button:enabled:active {
 .workshop-spatial-grid .workshop-boundary-toggle { flex-direction: row; align-items: center; min-height: 38px; padding: 8px 10px; align-self: end; background: #fff; border: 1px solid #d0d5dd; border-radius: 7px; }
 .workshop-boundary-toggle input { accent-color: #176b8b; }
 .workshop-step-footer { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-top: 18px; padding-top: 16px; color: #667085; border-top: 1px solid #e3e7eb; font-size: calc(12px * var(--admin-font-scale, 1)); }
-.canvas-save-reminder { position: relative; z-index: 12; display: flex; align-items: center; gap: 12px; margin: 12px 16px; padding: 12px 14px; overflow: hidden; color: #7a2e0e; background: linear-gradient(90deg, #fff4e8, #fff9ef); border: 1px solid #f79009; border-radius: 11px; box-shadow: 0 8px 24px rgba(181, 71, 8, .12); }
-.canvas-save-reminder::before { position: absolute; top: 0; bottom: 0; left: 0; width: 5px; content: ''; background: #f04438; }
-.canvas-save-reminder-dot { flex: 0 0 10px; width: 10px; height: 10px; margin-left: 2px; background: #f04438; border-radius: 50%; box-shadow: 0 0 0 5px rgba(240, 68, 56, .12); animation: canvas-save-pulse 1.8s ease-in-out infinite; }
-.canvas-save-reminder > div:not(.canvas-save-reminder-actions) { display: flex; min-width: 0; flex: 1; flex-direction: column; gap: 3px; }
-.canvas-save-reminder strong { color: #8a2c12; font-size: calc(13px * var(--admin-font-scale, 1)); }
-.canvas-save-reminder span { font-size: calc(11px * var(--admin-font-scale, 1)); line-height: 1.45; }
-.canvas-save-reminder-actions { display: flex; flex: 0 0 auto; align-items: center; gap: 8px; }
-.canvas-save-reminder-actions .btn { min-height: 32px; }
-.line-canvas-save-reminder { margin-top: 0; margin-bottom: 12px; }
 @keyframes canvas-save-pulse { 0%, 100% { transform: scale(1); opacity: 1; } 50% { transform: scale(.75); opacity: .72; } }
 .workshop-map-shell { overflow: hidden; background: #fff; border: 1px solid #e5e5e7; border-radius: 16px; box-shadow: 0 10px 34px rgba(0, 0, 0, .055); }
 .workshop-map-toolbar { display: flex; align-items: flex-start; justify-content: space-between; gap: 18px; padding: 18px 20px; border-bottom: 1px solid #e8e8ed; }
@@ -14273,8 +12904,6 @@ button:enabled:active {
 .workshop-line-detail-button { width: 100%; margin-top: 14px; }
 .workshop-map-inspector-empty { display: grid; height: 100%; min-height: 240px; place-items: center; color: #86868b; font-size: calc(12px * var(--admin-font-scale, 1)); text-align: center; }
 .workshop-loading-state { display: grid; min-height: 280px; margin-top: 14px; place-items: center; color: #667085; background: #f8fafb; border: 1px dashed #cfd8df; border-radius: 14px; font-size: calc(13px * var(--admin-font-scale, 1)); }
-.line-transform-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 12px; }
-.line-transform-grid .input { width: 100%; min-width: 0; box-sizing: border-box; }
 @media (max-width: 1180px) {
     .workshop-spatial-heading { flex-direction: column; }
     .workshop-spatial-grid { grid-template-columns: repeat(2, minmax(140px, 1fr)); }
@@ -14291,10 +12920,6 @@ button:enabled:active {
     .workshop-spatial-grid, .line-transform-grid { grid-template-columns: 1fr; }
     .workshop-map-board { padding-right: 14px; padding-left: 38px; }
     .workshop-map-toolbar { padding: 15px; }
-    .canvas-save-reminder { align-items: flex-start; flex-wrap: wrap; margin-right: 10px; margin-left: 10px; }
-    .canvas-save-reminder-actions { width: 100%; padding-left: 24px; justify-content: flex-end; }
-    .line-placement-pending-card { align-items: flex-start; }
-    .line-placement-pending-action { display: none; }
     .workshop-line-placement-dock { top: 10px; right: 10px; width: min(220px, calc(100% - 20px)); }
 }
 </style>

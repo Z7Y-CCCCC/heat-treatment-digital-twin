@@ -44,6 +44,51 @@ function deferred() {
     return { promise, resolve };
 }
 
+test('new frames journal during business outage without bypassing retry backoff', async t => {
+    t.mock.timers.enable({ apis:['setTimeout'] });
+    const outbox = journal('retry-backoff');
+    let attempts = 0, sent = 0, down = true;
+    const engine = engineWithDatabase({ async transaction(work) {
+        attempts++;
+        if (down) throw Error('injected outage');
+        await work({ all:async () => [], run:async () => {} });
+    } }, outbox);
+    t.after(() => engine.stop());
+    engine.wsServer.broadcastDeviceData = () => sent++;
+    engine.currentMode = 'integrated_plc';
+    engine.historyPolicy = { ...engine.historyPolicy, metricMode:'off' };
+    for (let i = 0; i < 30; i++) {
+        const timestamp = Date.now() - 3000 + i * 100;
+        engine._publishRealtimeData([{ furnace_id:'device', timestamp, communicationOnline:true,
+            analog:{x:i}, quality:{analog:{x:'good'}}, pointMeta:{'analog.x':{id:'1',timestamp}} }]);
+        await engine.historyWritePending;
+    }
+    assert.equal(sent, 30);
+    assert.equal(outbox.pendingSamples('factory-a'), 30);
+    assert.equal(attempts, 1);
+    assert.equal(engine.historyStorageStatus.pendingSamples, 30);
+    down = false;
+    t.mock.timers.tick(3000);
+    await engine.historyWritePending;
+    assert.equal(attempts, 2);
+    assert.equal(outbox.pendingSamples('factory-a'), 0);
+});
+
+test('failed enqueue rolls back all observation markers and allows an exact retry', () => {
+    const outbox = journal('marker-rollback');
+    const rows = samples('factory-a', 3);
+    outbox.database.exec(`CREATE TRIGGER fail_enqueue BEFORE INSERT ON pending_point_sample
+        WHEN NEW.sample_key='${rows[1].sampleKey}' BEGIN SELECT RAISE(ABORT, 'injected enqueue failure'); END`);
+    assert.throws(() => outbox.recordSamples('factory-a', rows), /injected enqueue failure/);
+    assert.equal(outbox.pendingSamples('factory-a'), 0);
+    assert.equal(outbox.database.prepare('SELECT COUNT(*) n FROM observed_point_sample').get().n, 0);
+    outbox.database.exec('DROP TRIGGER fail_enqueue');
+    assert.equal(outbox.recordSamples('factory-a', rows), 3);
+    assert.equal(outbox.recordSamples('factory-a', rows), 0);
+    outbox.acknowledgeSamples(outbox.sampleBatch('factory-a'));
+    assert.equal(outbox.recordSamples('factory-a', rows), 0);
+});
+
 test('128 sample removals share one FULL-durability transaction and survive reopening', () => {
     const outbox = journal('atomic');
     outbox.recordSamples('factory-a', samples('factory-a', 128));

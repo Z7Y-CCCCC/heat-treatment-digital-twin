@@ -55,7 +55,7 @@ test('measurement shares assets and disposes them on success and errors',async()
 })
 test('saving, renaming and moving an entire lane retain its devices\' calibrated depth',()=>{
     const source=fs.readFileSync(new URL('../src/views/AdminPanel.vue',import.meta.url),'utf8')
-    const code=source.slice(source.indexOf('function buildDeviceLayoutBindingPatch('),source.indexOf('function patchBoundDevicesForLayoutItem('))
+    const code=source.slice(source.indexOf('function buildDeviceLayoutBindingPatch('),source.indexOf('function syncLineBoundDevicesToLayout('))
     const patch=new Function('parseInstanceConfig','numberOrDefault','getLineBaseZ','roundLineLayoutValue',`return (${code.trim()})`)(parseInstanceConfig,numberOrDefault,()=>0,(v,step)=>Math.round(v/step)*step)
     const device={pos_x:-8,pos_z:-3.035,instance_config:JSON.stringify({laneId:'lane',customValue:'keep'})}
     const item={id:'lane',name:'renamed',length:60,offsetZ:-4},line={id:'line',workshop_id:'workshop'}

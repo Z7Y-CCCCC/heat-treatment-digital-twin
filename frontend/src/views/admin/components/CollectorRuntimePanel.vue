@@ -7,7 +7,21 @@ const props = defineProps({ confirm: { type: Function, required: true } })
 const data = ref(null), error = ref(''), actionError = ref(''), message = ref(''), busy = ref(false), detail = ref(false)
 let timer, abort, disposed = false, loading = false, generation = 0
 const source = computed(() => data.value?.configuredMode)
+const modeLabels = { external: '外部接口', integrated_plc: '现场采集', simulation: '模拟演示' }
+const actual = computed(() => data.value?.factories?.[0]?.mode)
 const devices = computed(() => data.value?.factories?.[0]?.devices || [])
+const historyStorage = computed(() => data.value?.factories?.[0]?.historyStorage || null)
+const eventStorage = computed(() => data.value?.factories?.[0]?.eventStorage || null)
+const storageAlert = computed(() => {
+  const parts = []
+  if (historyStorage.value?.gap?.paused) parts.push(`历史写入已暂停（本次未入队 ${historyStorage.value.gap.samples || 0} 条）`)
+  else if (historyStorage.value?.gap?.samples > 0) parts.push(`历史曾暂停（本次未入队 ${historyStorage.value.gap.samples} 条）`)
+  if ((historyStorage.value?.status === 'error' && historyStorage.value?.pendingSamples > 0) || historyStorage.value?.pendingSamples >= 4096) parts.push(`历史待入库 ${historyStorage.value.pendingSamples} 条`)
+  if ((eventStorage.value?.status === 'error' && eventStorage.value?.pendingEvents > 0) || eventStorage.value?.pendingEvents >= 32) parts.push(`报警待入库 ${eventStorage.value.pendingEvents} 条`)
+  if (eventStorage.value?.heldBatches > 0 || eventStorage.value?.volatileBatches > 0) parts.push(`报警应急队列待回放 ${(eventStorage.value.heldBatches || 0) + (eventStorage.value.volatileBatches || 0)} 批`)
+  if (eventStorage.value?.unpersistedBatches > 0) parts.push(`存在未持久化报警 ${eventStorage.value.unpersistedBatches} 批`)
+  return parts.join(' · ')
+})
 const statusNames = { normal: '正常', abnormal: '异常', pending: '连接中', disabled: '未启用' }
 const time = n => n ? new Date(n).toLocaleTimeString('zh-CN', { hour12: false }) : '—'
 const milliseconds = n => n == null ? '—' : `${Math.round(n)} ms`
@@ -52,6 +66,14 @@ onUnmounted(() => { disposed = true; generation++; abort?.abort(); clearInterval
     <header><div class="runtime-heading"><span class="health-dot"></span><div><h3>{{ error ? '采集状态未连接' : data?.label || '正在检测采集进程…' }}</h3><p>{{ error || data?.reason || (data?.pluginInstalled===false ? '采集插件未安装' : data?.processRunning ? '已连接独立采集进程' : '自动检测后台采集状态') }}</p></div></div>
       <nav aria-label="采集数据来源"><button :aria-pressed="source==='external'" :disabled="busy||!data||!!error||!canAdminPage('settings.data','edit')" @click="changeSource('external')">外部接口</button><button :aria-pressed="source==='integrated_plc'" :disabled="busy||!data||!!error||data?.pluginInstalled===false||!canAdminPage('settings.data','edit')" @click="changeSource('integrated_plc')">现场采集</button><button :aria-pressed="source==='simulation'" :disabled="busy||!data||!!error||!canAdminPage('settings.data','edit')" @click="changeSource('simulation')">模拟演示</button></nav>
     </header>
+    <p v-if="data && !error" class="runtime-notice" role="status">
+      已设置：{{ modeLabels[source] || '未知' }} · 当前运行：{{ modeLabels[actual] || '未确认' }}。
+      <strong v-if="actual !== source" class="warn">尚未确认切换完成，请勿据此判断现场状态。</strong>
+      <template v-else-if="actual === 'simulation'">点位与报警仅用于演示，不代表现场状态，不写入 PLC。</template>
+      <template v-else-if="actual === 'integrated_plc'">只读取已配置的现场点位。采集异常时标明原因，不使用模拟值补齐。</template>
+      <template v-else>不启动内置 PLC 读取或模拟器。请为组件绑定外部数据源。</template>
+    </p>
+    <p v-if="data && !error && storageAlert" class="runtime-notice" role="status"><span class="warn">{{ storageAlert }}</span></p>
     <div class="runtime-metrics"><div><small>正常设备</small><strong>{{error?'—':data?.counts.normal??'—'}}</strong></div><div><small>异常设备</small><strong :class="{warn:!error&&data?.counts.abnormal}">{{error?'—':data?.counts.abnormal??'—'}}</strong></div><div><small>帧传递耗时</small><strong>{{error?'—':milliseconds(data?.process.telemetryDelayMs)}}</strong></div><div><small>最近采样</small><strong>{{error?'—':time(data?.lastSampleAt)}}</strong></div></div>
     <footer><span>心跳 {{error?'—':milliseconds(data?.process.heartbeatAgeMs)}}<template v-if="data?.process.pid"> · PID {{data.process.pid}}</template><template v-if="data?.process.memoryRssBytes"> · {{Math.round(data.process.memoryRssBytes/1048576)}} MB</template><template v-if="data?.process.restartCount"> · 自动恢复 {{data.process.restartCount}} 次</template></span><button :aria-expanded="detail" @click="detail=!detail">{{detail?'收起设备状态':'设备状态'}}</button></footer>
     <div v-if="detail" class="runtime-devices"><table><thead><tr><th>设备</th><th>状态</th><th>读取耗时</th><th>最近读取</th><th>说明</th></tr></thead><tbody><tr v-for="d in devices" :key="d.deviceId"><td>{{d.name}}</td><td :class="d.state">{{error?'未连接':statusNames[d.state]}}</td><td>{{milliseconds(d.scanMs)}}</td><td>{{time(d.lastReadAt)}}</td><td>{{d.message}}</td></tr></tbody></table><p v-if="!devices.length">暂无启用的采集设备</p></div>

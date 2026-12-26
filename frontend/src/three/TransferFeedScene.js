@@ -7,20 +7,7 @@ import { CleanerProcessEffects } from './CleanerProcessEffects.js'
 import { cleanerEffectsFromSignals } from './cleanerProcess.js'
 import {measureEquipmentLoadCenters} from './equipmentLoadCenter.js'
 
-function disposeObject(root) {
-    const geometries = new Set(), materials = new Set(), textures = new Set()
-    root?.traverse(node => {
-        if (node.geometry) geometries.add(node.geometry)
-        for (const material of Array.isArray(node.material) ? node.material : [node.material]) {
-            if (!material) continue
-            materials.add(material)
-            for (const value of Object.values(material)) if (value?.isTexture) textures.add(value)
-        }
-    })
-    geometries.forEach(value => value.dispose())
-    materials.forEach(value => value.dispose())
-    textures.forEach(value => value.dispose())
-}
+import { disposeSceneObject } from '../runtime/sceneResources.js'
 
 export class TransferFeedScene {
     constructor(container, onTick) {
@@ -85,7 +72,7 @@ export class TransferFeedScene {
         const loader = new GLTFLoader()
         const results = await Promise.allSettled([loader.loadAsync(furnaceUrl), loader.loadAsync(cartUrl)])
         if (this.disposed || results.some(result => result.status === 'rejected')) {
-            for (const result of results) if (result.status === 'fulfilled') disposeObject(result.value.scene)
+            disposeSceneObject(results.filter(result => result.status === 'fulfilled').map(result => result.value.scene))
             if (!this.disposed) throw new Error(results.find(result => result.status === 'rejected').reason?.message || '联动模型加载失败')
             return
         }
@@ -243,12 +230,13 @@ export class TransferFeedScene {
     }
 
     dispose() {
+        if (this.disposed) return
         this.disposed = true
         cancelAnimationFrame(this.frame)
         this.observer.disconnect()
         this.controls.dispose()
         this.processEffects?.dispose()
-        disposeObject(this.scene)
+        disposeSceneObject(this.scene)
         this.renderer.dispose()
         this.renderer.forceContextLoss()
         this.renderer.domElement.remove()

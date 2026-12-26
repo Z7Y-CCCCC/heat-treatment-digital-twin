@@ -13,6 +13,149 @@ function fixture(t, options) {
     return { store, sockets }
 }
 
+test('an error without close retires the channel and schedules exactly one replacement', t => {
+    t.mock.timers.enable({apis:['Date','setInterval','setTimeout'],now:1700000000000})
+    const { store, sockets } = fixture(t)
+    store.connect()
+    const old = sockets[0]
+    old.open()
+    const lateClose = old.onclose
+    old.onerror()
+    t.mock.timers.tick(5000)
+    assert.equal(sockets.length, 2)
+    sockets[1].open()
+    lateClose()
+    t.mock.timers.tick(15000)
+    assert.equal(sockets.length, 2)
+    assert.equal(store.wsConnected.value, true)
+    assert.equal(old.onmessage, null)
+})
+
+test('replacing a closing socket releases callbacks, disposal clears retained device frames', t => {
+    const { store, sockets } = fixture(t)
+    store.syncDevices([{id:'A'}])
+    store.connect(); sockets[0].open()
+    sockets[0].emit('device_data', { furnace_id:'A', analog:{actual_temp:777} })
+    assert.equal(store.latestDeviceDataMap.size, 1)
+    sockets[0].readyState = 2
+    store.connect()
+    for (const event of ['onopen','onclose','onmessage','onerror']) assert.equal(sockets[0][event], null)
+    store.dispose(); store.dispose()
+    assert.equal(store.latestDeviceDataMap.size, 0)
+    assert.deepEqual(Object.keys(store.deviceDataMap), [])
+})
+
+test('field to simulator to field retires old sessions even before the first returning scan', async t => {
+    const {store,sockets}=fixture(t)
+    store.syncDevices([{id:'A'},{id:'B'}]);store.connect();sockets[0].open()
+    const mode=sourceMode=>store.changeSource(sourceMode,'F')
+    const scan=(sourceMode,sessionId,sequence,furnace_id='A')=>sockets[0].emit('device_data',{
+        factoryId:'F',sourceMode,sessionId,sequence,furnace_id,communicationOnline:true,analog:{actual_temp:sessionId}
+    })
+    const plc='integrated_plc', sim='simulation'
+    mode(plc);scan(plc,100,1)
+    sockets[0].emit('plc_status',{sourceMode:plc,sessionId:100,message:'现场在线',timestamp:1000,devices:[]})
+    mode(sim);scan(sim,101,1);scan(plc,100,2)
+    assert.equal(store.deviceStatusMap.A.temp,101)
+    mode(plc);scan(plc,100,3);scan(sim,101,2)
+    assert.equal(store.deviceDataMap.A,undefined)
+    sockets[0].emit('plc_status',{sourceMode:plc,sessionId:100,message:'旧心跳',timestamp:2000,devices:[]})
+    assert.equal(store.plcStatusText.value,'等待采集状态...')
+    t.mock.method(globalThis,'fetch',async()=>json({engine:{mode:sim},readiness:{displayReady:true}}))
+    await store.refreshHealth(true)
+    assert.equal(store.plcStatusText.value,'等待采集状态...')
+    scan(plc,102,1);scan(plc,103,1,'B');scan(plc,102,2)
+    assert.equal(store.deviceDataMap.A.sequence,1)
+    scan(plc,103,2)
+    assert.equal(store.deviceStatusMap.A.temp,103)
+})
+
+test('one silent device expires during continuous sibling traffic and only a new scan restores it',t=>{
+    t.mock.timers.enable({apis:['Date','setInterval','setTimeout'],now:1700000000000})
+    const {store,sockets}=fixture(t,{staleMs:6000})
+    store.syncDevices([{id:'A'},{id:'B'}]);store.connect();sockets[0].open()
+    const scan=(id,sequence,patch={})=>sockets[0].emit('device_data',{furnace_id:id,sessionId:1,sequence,
+        sourceMode:'integrated_plc',communicationOnline:true,analog:{actual_temp:25},...patch})
+    scan('A',1)
+    for(let i=1;i<=16;i++){t.mock.timers.tick(1000);scan('B',i)}
+    assert.equal(store.deviceStatusMap.A.online,false)
+    assert.equal(store.deviceStatusMap.A.temp,'--')
+    assert.equal(store.deviceStatusMap.B.online,true)
+    scan('A',1)
+    assert.equal(store.deviceStatusMap.A.online,false)
+    scan('A',2)
+    scan('A',2,{communicationOnline:false,connectionStatusTimestamp:Date.now()})
+    scan('A',2)
+    assert.equal(store.deviceStatusMap.A.online,false)
+    scan('A',3)
+    assert.equal(store.deviceStatusMap.A.temp,25)
+})
+
+test('silence never promotes explicit offline; a new scan is required for recovery', t => {
+    t.mock.timers.enable({ apis:['Date','setInterval','setTimeout'], now:1700000000000 })
+    const {store,sockets}=fixture(t)
+    store.syncDevices([{id:'A'}]);store.connect();sockets[0].open()
+    const frame={furnace_id:'A',sourceMode:'integrated_plc',communicationOnline:true,timestamp:Date.now(),analog:{actual_temp:22}}
+    sockets[0].emit('device_data',frame)
+    sockets[0].emit('plc_status',{devices:[{deviceId:'A',online:false,status:'offline',quality:'bad'}]})
+    t.mock.timers.tick(8000)
+    assert.equal(store.deviceStatusMap.A.online,false)
+    assert.equal(store.deviceStatusMap.A.quality,'bad')
+    sockets[0].emit('plc_status',{devices:[{deviceId:'A',online:true,status:'connected',quality:'good'}]})
+    assert.equal(store.deviceStatusMap.A.online,false)
+    sockets[0].emit('device_data',frame)
+    assert.equal(store.deviceStatusMap.A.online,false)
+    sockets[0].emit('device_data',{...frame,timestamp:Date.now()})
+    assert.equal(store.deviceStatusMap.A.online,true)
+    t.mock.timers.tick(8000)
+    assert.equal(store.deviceStatusMap.A.quality,'stale')
+    sockets[0].emit('plc_status',{devices:[{deviceId:'A',online:true,status:'connected',quality:'good'}]})
+    assert.equal(store.deviceStatusMap.A.quality,'stale')
+    assert.equal(store.deviceStatusMap.A.temp,'--')
+})
+
+test('late scans, retired sessions and foreign motion or status cannot replace current observations', t => {
+    const {store,sockets}=fixture(t)
+    store.syncDevices([{id:'A'}]);store.connect();store.changeSource('integrated_plc','F')
+    const emit=(patch)=>sockets[0].emit('realtime_frame',{devices:[{
+        furnace_id:'A',factoryId:'F',sourceMode:'integrated_plc',timestamp:40000,analog:{actual_temp:999},...patch
+    }]})
+    emit({analog:{actual_temp:222}})
+    emit({timestamp:10000})
+    assert.equal(store.deviceStatusMap.A.temp,222)
+    emit({sessionId:100,sequence:2,analog:{actual_temp:333}})
+    emit({sessionId:100,sequence:1})
+    emit({sessionId:100,sequence:2})
+    assert.equal(store.deviceStatusMap.A.temp,333)
+    emit({sessionId:101,sequence:1,analog:{actual_temp:444}})
+    emit({sessionId:100,sequence:99})
+    assert.equal(store.deviceStatusMap.A.temp,444)
+    for(const patch of [{factoryId:'other'},{sourceMode:'simulation'}]){
+        emit({...patch,motionInputOnly:true,motionInputs:{lift:{value:123}}})
+        sockets[0].emit('plc_status',{...patch,devices:[{deviceId:'A',online:false,quality:'bad'}]})
+        assert.equal(store.deviceDataMap.A.motionInputs,undefined)
+        assert.equal(store.deviceStatusMap.A.online,true)
+    }
+    emit({motionInputOnly:true,motionInputs:{lift:{value:0}}})
+    assert.equal(store.deviceDataMap.A.motionInputs.lift.value,0)
+})
+
+test('PLC communication is independent of an invalid temperature and the healthy running point survives', t => {
+    const { store, sockets } = fixture(t)
+    store.syncDevices([{id:'A'}])
+    store.connect()
+    sockets[0].emit('realtime_frame', {devices:[{furnace_id:'A',communicationOnline:true,analog:{actual_temp:820},
+        status:{running:true},quality:{analog:{actual_temp:'bad'},status:{running:'good'}}}]})
+    assert.equal(store.deviceStatusMap.A.online,true)
+    assert.equal(store.deviceStatusMap.A.temp,'--')
+    assert.equal(store.metrics.online_devices,1)
+    sockets[0].emit('plc_status',{devices:[{deviceId:'A',status:'degraded',online:true,quality:'bad'}]})
+    assert.equal(store.deviceStatusMap.A.online,true)
+    assert.equal(store.deviceDataMap.A.quality.status.running,'good')
+    sockets[0].emit('plc_status',{devices:[{deviceId:'A',status:'offline',online:false,quality:'bad'}]})
+    assert.equal(store.deviceStatusMap.A.online,false)
+})
+
 test('realtime batches aggregate once while retaining every same-device transition in source order', t => {
     const { store, sockets } = fixture(t)
     let scans = 0
@@ -226,6 +369,28 @@ test('scene projection is opt-in and does not add traffic for normal dashboards'
     ordinary.dispose()
 })
 
+test('network loss, reconnect and worker restart require new readings, not cached websocket replays',t=>{
+    t.mock.timers.enable({apis:['Date','setTimeout','setInterval'],now:1700000000000})
+    const {store,sockets}=fixture(t,{staleMs:6000})
+    store.syncDevices([{id:'A'}]);store.connect();sockets[0].open()
+    const send=(socket,sessionId,sequence,temp)=>socket.emit('device_data',{
+        furnace_id:'A',sourceMode:'integrated_plc',sessionId,sequence,communicationOnline:true,
+        analog:{actual_temp:temp},alarmSummary:{active:true,quality:'good'}
+    })
+    send(sockets[0],100,7,22)
+    sockets[0].close()
+    t.mock.timers.tick(16000)
+    assert.equal(store.deviceStatusMap.A.online,false)
+    assert.equal(store.deviceDataMap.A.alarmSummary.active,null)
+    sockets[1].open()
+    send(sockets[1],100,7,22)
+    assert.equal(store.deviceStatusMap.A.temp,'--')
+    send(sockets[1],101,1,23)
+    send(sockets[1],100,8,999)
+    assert.equal(store.deviceStatusMap.A.temp,23)
+    assert.equal(store.deviceStatusMap.A.alarm,true)
+})
+
 test('reconnect requests authoritative resync once and stale sockets cannot trigger it', t => {
     t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] })
     const { store, sockets } = fixture(t, { sceneProjection: true })
@@ -385,6 +550,114 @@ test('trend averages exclude missing values and bad-quality samples', async t =>
     await settle()
 })
 
+test('mode changes drop simulation cache, delayed scans and alarms without rejecting measured zero', async t => {
+    const {store,sockets}=fixture(t,{factoryScope:()=> 'plant'})
+    store.syncDevices([{id:'A'}])
+    store.connect()
+    const frame=(sourceMode,temp)=>sockets[0].emit('realtime_frame',{devices:[{furnace_id:'A',sourceMode,analog:{actual_temp:temp}}]})
+    const mode=factoryId=>sockets[0].emit('configuration_changed',{factoryId,settings:{data_mode:'integrated_plc'}})
+    frame('simulation',777)
+    store.events.value=[{id:'simulated'}]
+    mode('other')
+    assert.equal(store.deviceStatusMap.A.temp,777)
+    mode('plant')
+    assert.equal(store.deviceDataMap.A,undefined)
+    assert.deepEqual(store.events.value,[])
+    assert.deepEqual(store.trendPoints.value,[])
+    frame('simulation',999)
+    assert.equal(store.deviceDataMap.A,undefined)
+    frame('integrated_plc',0)
+    assert.equal(store.deviceStatusMap.A.temp,0)
+})
+
+test('factory switch clears cache even when data_mode is unset, rejects foreign factory frames and honors long sampling intervals without letting slow points mask fast silence', async t => {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: 1700000000000 })
+    const { store, sockets } = fixture(t, { staleMs: 6000 })
+    t.mock.method(globalThis, 'fetch', async url => {
+        if (String(url).includes('/metrics')) return json({ current_output: 88, overall_oee: 91 })
+        if (String(url).includes('/events')) return json([])
+        return json({ readiness: { displayReady: true }, engine: { mode: 'integrated_plc' } })
+    })
+    store.syncDevices([{ id: 'A' }, { id: 'M' }])
+    store.connect(); sockets[0].open()
+    store.changeSource('integrated_plc', 'factory_A')
+    sockets[0].emit('realtime_frame', { devices: [
+        {
+            factoryId: 'factory_A', furnace_id: 'A', sourceMode: 'integrated_plc', communicationOnline: true,
+            analog: { actual_temp: 815 }, status: { running: true },
+            quality: { analog: { actual_temp: 'good' }, status: { running: 'good' } },
+            pointMeta: { 'analog.actual_temp': { id: 1, sample_interval_ms: 30000, ttlMs: 90000 } }
+        },
+        {
+            factoryId: 'factory_A', furnace_id: 'M', sourceMode: 'integrated_plc', communicationOnline: true,
+            analog: { actual_temp: 720, slow_flow: 12 }, status: { running: true },
+            quality: { analog: { actual_temp: 'good', slow_flow: 'good' }, status: { running: 'good' } },
+            pointMeta: {
+                'analog.actual_temp': { id: 2, sample_interval_ms: 1000, ttlMs: 6000 },
+                'analog.slow_flow': { id: 3, sample_interval_ms: 60000, ttlMs: 180000 }
+            }
+        }
+    ] })
+    assert.equal(store.deviceStatusMap.A.temp, 815)
+    assert.equal(store.deviceStatusMap.M.temp, 720)
+    // Mixed-rate device {1s, 60s} must detect full stream silence at the fast 6s window, never stretched to 180s!
+    t.mock.timers.tick(7000)
+    await settle()
+    assert.equal(store.deviceStatusMap.M.quality, 'stale')
+    assert.equal(store.deviceStatusMap.M.temp, '--')
+    assert.equal(store.deviceStatusMap.M.running, false)
+    // Pure slow device (30s / 90s TTL) must stay online AND keep metrics alive past 12s (at 20s).
+    t.mock.timers.tick(7000)
+    await settle()
+    t.mock.timers.tick(6000)
+    await settle()
+    await store.refreshMetrics(true)
+    assert.equal(store.deviceStatusMap.M.quality, 'bad')
+    assert.equal(store.deviceStatusMap.M.online, false)
+    assert.equal(store.deviceStatusMap.A.online, true)
+    assert.equal(store.deviceStatusMap.A.temp, 815)
+    assert.equal(store.metrics.current_output, 88, 'pure 30s slow device must not clear metrics after 12s')
+    // After exceeding 90s TTL without a new frame, slow device also degrades and clears live readings.
+    t.mock.timers.tick(75000)
+    assert.equal(store.deviceStatusMap.A.quality, 'stale')
+    assert.equal(store.deviceStatusMap.A.temp, '--')
+    assert.equal(store.deviceStatusMap.A.running, false)
+    // Switching factory with unset data_mode must still wipe previous factory state and reject late frames from factory_A.
+    store.changeSource(undefined, 'factory_B')
+    assert.equal(store.deviceDataMap.A, undefined)
+    sockets[0].emit('realtime_frame', { devices: [{ factoryId: 'factory_A', furnace_id: 'A', sourceMode: 'external', analog: { actual_temp: 999 } }] })
+    assert.equal(store.deviceDataMap.A, undefined)
+})
+
+test('degraded device (single bad point, communicationOnline=true) still clears online/temp/running/alarm after throttled silence jump', t => {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: 1700000000000 })
+    const { store, sockets } = fixture(t, { staleMs: 6000 })
+    store.syncDevices([{ id: 'DEG' }])
+    store.connect(); sockets[0].open()
+    sockets[0].emit('realtime_frame', { devices: [{
+        furnace_id: 'DEG', sourceMode: 'integrated_plc', communicationOnline: true,
+        analog: { actual_temp: 815, broken_sensor: null },
+        status: { running: true },
+        alarmSummary: { active: true, quality: 'good' },
+        quality: { analog: { actual_temp: 'good', broken_sensor: 'bad' }, status: { running: 'good' } },
+        pointMeta: { 'analog.actual_temp': { id: 1, sample_interval_ms: 1000, ttlMs: 6000 } }
+    }] })
+    assert.equal(store.deviceStatusMap.DEG.quality, 'bad')
+    assert.equal(store.deviceStatusMap.DEG.online, true)
+    assert.equal(store.deviceStatusMap.DEG.temp, 815)
+    assert.equal(store.deviceStatusMap.DEG.running, true)
+    assert.equal(store.deviceStatusMap.DEG.alarm, true)
+    // Simulate a background-throttled jump directly past 2 * staleMs (15s > 12s).
+    t.mock.timers.setTime(1700000015000)
+    t.mock.timers.tick(1000)
+    assert.equal(store.deviceStatusMap.DEG.online, false)
+    assert.equal(store.deviceStatusMap.DEG.temp, '--')
+    assert.equal(store.deviceStatusMap.DEG.running, false)
+    assert.equal(store.deviceStatusMap.DEG.alarm, false)
+    assert.equal(store.deviceDataMap.DEG.communicationOnline, false)
+    assert.equal(store.deviceDataMap.DEG.alarmSummary.active, null)
+})
+
 test('live metrics resume after startup has no realtime data', async t => {
     t.mock.timers.enable({ apis: ['setInterval', 'setTimeout', 'Date'], now: 1700000000000 })
     const { store, sockets } = fixture(t)
@@ -395,7 +668,10 @@ test('live metrics resume after startup has no realtime data', async t => {
     })
     store.registerDevice({ id: 'A', name: 'A' })
     await store.refreshMetrics(true)
-    assert.equal(store.metrics.current_output, 0)
+    assert.equal(store.metrics.current_output, null, 'no data is not measured zero')
+    assert.equal(store.metrics.daily_target, null)
+    assert.equal(store.metrics.overall_oee, null)
+    assert.equal(store.metrics.energy_consumption, null)
     store.connect()
     sockets[0].emit('device_data', { furnace_id: 'A', status: { running: true } })
     t.mock.timers.tick(5000)

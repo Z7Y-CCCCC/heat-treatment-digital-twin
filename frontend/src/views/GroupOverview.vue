@@ -8,15 +8,15 @@ import { createDashboardDataStore } from '../runtime/DataStore.js'
 import { createFactoryVoiceController } from '../runtime/factoryVoice.js'
 import { createJsonPollingScope } from '../runtime/pollingRequests.js'
 import { createNativeViewNavigator } from '../runtime/nativeViewNavigation.js'
-import { openAdminSurface, openCustomerOperations } from '../runtime/nativeAdminNavigation.js'
-import { adminFetch, adminSession, refreshAdminSession, startAdminSessionTracking, stopAdminSessionTracking, canOpenAdmin } from '../runtime/adminSession.js'
+import { openAdminSurface } from '../runtime/nativeAdminNavigation.js'
+import { adminFetch, adminSession, refreshAdminSession, startAdminSessionTracking, stopAdminSessionTracking } from '../runtime/adminSession.js'
 import { factoryDirectorySites,configuredOverseasCountries,sitesAtHierarchyLevel,groupHierarchyEntries,hierarchyMapPoints,worldHierarchyMapPoints } from '../runtime/groupTopology.js'
 import { streetEntryStatus } from '../runtime/factoryNavigationReadiness.js'
 import { loadChinaAdminMap } from '../runtime/chinaAdminMaps.js'
 import { createFactoryMapMarker } from '../runtime/groupMapMarkers.js'
 import { globalEntryRedirect, visibleGlobalCrumbs } from '../runtime/globalViewRouting.js'
 import { createGroupNavigationCrumbs } from '../runtime/groupHierarchyPath.js'
-import { isNativeUnitySurface, NATIVE_SURFACE_CHANNEL, requestNativeSceneSurface } from '../runtime/nativeSurfaceBridge.js'
+import { isNativeUnitySurface, NATIVE_SURFACE_CHANNEL } from '../runtime/nativeSurfaceBridge.js'
 import AdminWindowChrome from './admin/components/AdminWindowChrome.vue'
 import GroupHierarchyCapsule from './GroupHierarchyCapsule.vue'
 import LoadingExperience from '../components/LoadingExperience.vue'
@@ -25,7 +25,7 @@ import {upgradeMapDesignerDocument,createMapDesignerContext} from '../runtime/ma
 import { disposeSceneObject } from '../runtime/ConfiguredFactoryScene.js'
 import { groupPortalAppearanceForLevel } from '../runtime/groupPortalAppearance.js'
 
-const route=useRoute(),router=useRouter(),mapHost=ref(null),config=ref(null),error=ref(''),busy=ref(false),ready=ref(false),loadingStage=ref(false),features=ref([])
+const route=useRoute(),router=useRouter(),mapHost=ref(null),config=ref(null),error=ref(''),ready=ref(false),loadingStage=ref(false),features=ref([])
 const pollingRequests=createJsonPollingScope(adminFetch)
 const nativeLoadingManaged=ref(Boolean(window.__DIGITAL_TWIN_NATIVE_LOADING__)),mapLoadingProgress=ref(7),mapLoadingPhase=ref(0),mapLoadingStep=ref('正在读取工厂与区域资料')
 function reportMapLoading(progress,phase,step){mapLoadingProgress.value=progress;mapLoadingPhase.value=phase;mapLoadingStep.value=step;window.dispatchEvent(new CustomEvent('digital-twin-loading-progress',{detail:{progress,phase,step}}))}
@@ -51,7 +51,6 @@ const markerLabels=ref([]),selectedSiteId=ref(''),hoveredRegionId=ref(''),childF
 const labelElements=new Map()
 const selectedFeature=computed(()=>features.value.find(feature=>String(feature.properties.adcode ?? feature.properties.ADM0_A3)===selected.value))
 const regionTitle=computed(()=>level.value==='world' ? '工厂分布' : String(route.query[`${level.value}Name`] || selectedFeature.value?.properties?.name || selectedFeature.value?.properties?.NAME_ZH || selectedFeature.value?.properties?.ADMIN || selected.value || '区域总览'))
-const selectedFactory=computed(()=>visibleSites.value.find(item=>item.id===selectedSiteId.value))
 const mapValues=ref({})
 const mapValuesLevel=ref('')
 let mapValueRequestId=0
@@ -62,7 +61,6 @@ function mapNumber(key,fallback,maximum=1000000){
   const value=Number(entry.value)
   return Number.isFinite(value) && value>=0 && value<=maximum ? Math.round(value) : fallback
 }
-function hasMapMetric(key){return mapValuesLevel.value===level.value && mapValues.value[key]?.quality==='good'}
 const factsFactoryCount=computed(()=>mapNumber('factsFactoryCount',visibleSites.value.length))
 const factsLocalCount=computed(()=>mapNumber('factsLocalCount',visibleLocalSites.value.length))
 const dockFactoryCount=computed(()=>mapNumber('dockFactoryCount',visibleSites.value.length))
@@ -224,7 +222,6 @@ function selectMarker(id){
   if(marker.factoryId){const target=sites.value.find(item=>item.id===marker.factoryId);if(target && (level.value==='district' || level.value==='country' && selected.value!=='CHN') && target.runtime==='local')openFactoryStreet(target);else selectSite(marker.factoryId)}
   else selectRegion(marker.targetRegion || 'unassigned')
 }
-function clearRegion(){navigateHierarchy({level:'world',code:'',name:'全球'})}
 function openFactoryStreet(target){
   const status=streetEntryStatus(target)
   if(!status.allowed){
@@ -240,7 +237,6 @@ function highlightFactoryMarker(id=''){
   for(const marker of markerLabels.value)marker.setSelected?.(Boolean(id && marker.factoryId===id))
   dirty=true
 }
-function clearFactorySelection(){selectedSiteId.value='';highlightFactoryMarker()}
 function hoverRegion(id='') {
   const next=String(id || '')
   if(hoveredRegionId.value===next)return
@@ -287,9 +283,6 @@ function trackRegionHover(event) {
 }
 function openAdmin(){
   openAdminSurface({embedded:route.query.embedded,surface:adminSurface.value?'admin':undefined,webview:window.chrome?.webview,router})
-}
-function openFactoryLocationSettings(){
-  openAdminSurface({embedded:route.query.embedded,surface:adminSurface.value?'admin':undefined,webview:window.chrome?.webview,router,focus:'factory-location'})
 }
 function returnToAdminWorkspace(){router.push({path:'/admin',query:route.query.embedded==='unity'?{embedded:'unity'}:{}})}
 function transitionMaterials(root){
@@ -625,21 +618,6 @@ const navigator=createNativeViewNavigator(async target=>{
   if(!response.ok)throw new Error('进入工厂请求失败')
   return response.json()
 })
-async function enterFactory(target) {
-  if(busy.value || !config.value)return
-  if(!target || target.runtime!=='local'){error.value='该工厂尚未接入中控库。';return}
-  busy.value=true;error.value=''
-  try {
-    const activate=await adminFetch(`${API_BASE}/factories/${encodeURIComponent(target.id)}/activate`,{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})
-    const activation=await activate.json().catch(()=>({}))
-    if(!activate.ok)throw new Error(activation.error || '切换运行工厂失败')
-    await navigator.go({viewId:'factory_overview',deviceId:'',factoryId:target.id})
-    if(disposed)return
-    if(adminSurface.value && window.chrome?.webview){requestNativeSceneSurface();await router.replace({path:'/admin',query:{embedded:'unity'}});window.chrome.webview.postMessage({type:'host_action',action:'show_dashboard'})}
-    else await router.push({path:'/overlay',query:{...route.query,factoryId:target.id,scene:'1',fromGroup:selected.value || 'unassigned'}})
-  }
-  catch(e){if(!disposed)error.value=e.message}finally{busy.value=false}
-}
 function pick(event) {
   const start=down
   down=null
@@ -707,7 +685,7 @@ onMounted(async()=>{
     window.addEventListener('pointerdown',unlockFactoryVoice,{passive:true});data.connect();window.chrome?.webview?.addEventListener('message',hostMessage);window.chrome?.webview?.postMessage({type:'overlay_ready'});reportRegions()
   }catch(e){error.value=e.message;window.chrome?.webview?.postMessage({type:'overlay_ready'})}
 })
-onUnmounted(()=>{factoryVoice.dispose();window.removeEventListener('pointerdown',unlockFactoryVoice);window.removeEventListener('keydown',handleMapEscape,true);stopAdminSessionTracking();disposed=true;mapValueRequestId++;geometryGeneration++;pollingRequests.dispose();surfaceChannel?.close();clearInterval(pollTimer);clearInterval(summaryPollTimer);cancelAnimationFrame(raf);cancelMapFlight();navigator.dispose();data.dispose();observer?.disconnect();controls?.removeEventListener('start',cancelMapFlight);controls?.dispose();disposeSceneObject(scene);renderer?.dispose();window.chrome?.webview?.removeEventListener('message',hostMessage);window.chrome?.webview?.postMessage({type:'overlay_regions',viewport:{width:innerWidth,height:innerHeight},regions:[]})})
+onUnmounted(()=>{factoryVoice.dispose();window.removeEventListener('pointerdown',unlockFactoryVoice);window.removeEventListener('keydown',handleMapEscape,true);stopAdminSessionTracking();disposed=true;mapValueRequestId++;geometryGeneration++;pollingRequests.dispose();surfaceChannel?.close();clearInterval(pollTimer);clearInterval(summaryPollTimer);cancelAnimationFrame(raf);cancelMapFlight();navigator.dispose();data.dispose();observer?.disconnect();controls?.removeEventListener('start',cancelMapFlight);controls?.dispose();disposeSceneObject(scene);renderer?.dispose();renderer?.forceContextLoss?.();window.chrome?.webview?.removeEventListener('message',hostMessage);window.chrome?.webview?.postMessage({type:'overlay_regions',viewport:{width:innerWidth,height:innerHeight},regions:[]})})
 </script>
 
 <template>

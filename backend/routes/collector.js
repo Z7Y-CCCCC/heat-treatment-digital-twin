@@ -3,11 +3,11 @@ const router = require('express').Router();
 const { getDb, getDbStatus } = require('../db/database');
 const { collectorHealth } = require('../services/collectorHealth');
 const { collectorAvailable } = require('../services/runtimeEngine');
+const { resolveDataMode } = require('../services/dataMode');
 async function configuredMode(db, factoryId) {
     const local = await db.get('SELECT value FROM factory_settings WHERE factory_id=? AND `key`=?', [factoryId, 'data_mode']);
     const value = local?.value ?? (await db.get('SELECT value FROM settings WHERE `key`=?', ['data_mode']))?.value;
-    if (!collectorAvailable() && value !== 'simulation') return 'external';
-    return ['simulation', 'integrated_plc', 'external'].includes(value) ? value : 'simulation';
+    return resolveDataMode(value, collectorAvailable());
 }
 router.get('/status', async (req, res) => {
     try {

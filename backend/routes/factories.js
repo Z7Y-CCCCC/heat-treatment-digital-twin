@@ -5,6 +5,8 @@ const { normalizeSettingValue } = require('./settings');
 const { searchFactoryPlace } = require('../services/factoryGeocoder');
 const { summarizeFactoryCollection } = require('../services/factoryCollectionSummary');
 const { initializeDefaultDashboard } = require('../services/defaultDashboardTemplate');
+const { parseInstanceConfig, railLineId, workshopHint } = require('../services/factoryRead');
+const { resolveDataMode, factoryFreshnessMs } = require('../services/dataMode');
 
 const router = express.Router();
 
@@ -70,7 +72,7 @@ router.get('/collection-status', async (req, res) => {
     try {
         const db = await getDb();
         const factories = await db.all(`SELECT f.id, f.collection_enabled,
-            COALESCE(local_mode.value, global_mode.value, 'integrated_plc') AS mode,
+            COALESCE(local_mode.value, global_mode.value) AS mode,
             COALESCE(local_interval.value, global_interval.value, '2000') AS simulation_interval_ms
             FROM factories f
             LEFT JOIN factory_settings local_mode ON local_mode.factory_id=f.id AND local_mode.\`key\`='data_mode'
@@ -78,13 +80,28 @@ router.get('/collection-status', async (req, res) => {
             LEFT JOIN factory_settings local_interval ON local_interval.factory_id=f.id AND local_interval.\`key\`='simulation_interval_ms'
             LEFT JOIN settings global_interval ON global_interval.\`key\`='simulation_interval_ms'
             ORDER BY f.sort_order ASC, f.name ASC`);
-        const devices = await db.all(`SELECT d.id, d.plc_enabled, w.factory_id FROM devices d
-            JOIN \`lines\` l ON l.id=d.line_id JOIN workshops w ON w.id=l.workshop_id`);
+        const workshops = await db.all('SELECT id, factory_id FROM workshops');
+        const lines = await db.all('SELECT l.id, w.factory_id FROM `lines` l JOIN workshops w ON w.id=l.workshop_id');
+        const workshopFactory = new Map(workshops.map(w => [String(w.id), String(w.factory_id)]));
+        const lineFactory = new Map(lines.map(l => [String(l.id), String(l.factory_id)]));
+        const devices = await db.all('SELECT id, line_id, instance_config, plc_enabled FROM devices');
         const grouped = new Map();
-        for (const device of devices) { const id = String(device.factory_id); if (!grouped.has(id)) grouped.set(id, []); grouped.get(id).push(device); }
+        for (const device of devices) {
+            let owner = '';
+            if (device.line_id) owner = lineFactory.get(String(device.line_id)) || '';
+            else {
+                const config = parseInstanceConfig(device);
+                const rail = railLineId(device, config);
+                owner = rail ? (lineFactory.get(rail) || '') : (workshopFactory.get(workshopHint(device, config)) || '');
+            }
+            if (!owner) continue;
+            if (!grouped.has(owner)) grouped.set(owner, []);
+            grouped.get(owner).push({ id: device.id, plc_enabled: device.plc_enabled, factory_id: owner });
+        }
+        const pluginInstalled = global.dataEngine?.getStatus?.().plugin?.installed !== false;
         const statuses = global.dataEngine?.getFactoryStatuses?.() || {}, processStatus = global.dataEngine?.getStatus?.().process?.status;
         const now = Date.now();
-        res.json({ success: true, pluginInstalled: global.dataEngine?.getStatus?.().plugin?.installed !== false, timestamp: now, factories: factories.map(factory => summarizeFactoryCollection(factory, grouped.get(String(factory.id)) || [], statuses[factory.id], processStatus, now)) });
+        res.json({ success: true, pluginInstalled, timestamp: now, factories: factories.map(factory => summarizeFactoryCollection({ ...factory, mode: resolveDataMode(factory.mode, pluginInstalled) }, grouped.get(String(factory.id)) || [], statuses[factory.id], processStatus, now)) });
     } catch (error) { res.status(500).json({ success: false, error: error.message }); }
 });
 
@@ -98,9 +115,12 @@ router.get('/live-summaries', async (req, res) => {
             const factoryId = String(factory.id);
             const latest = statuses[factoryId]?.metricSummary || null;
             const collector = statuses[factoryId]?.collectorStatus || {};
+            const mode = statuses[factoryId]?.mode || '';
             const frameAt = Number(collector.lastFrameAt) || 0;
-            const savedAt = Number(statuses[factoryId]?.lastMetricSavedAt) || 0;
-            const fresh = !!latest && collector.status === 'connected' && frameAt > 0 && savedAt > 0 && now - frameAt < 15000 && now - savedAt < 15000;
+            const summaryAt = Number(statuses[factoryId]?.lastMetricSnapshotAt || statuses[factoryId]?.lastMetricSavedAt) || 0;
+            const freshnessLimit = factoryFreshnessMs(statuses[factoryId]);
+            const fresh = !!latest && ['integrated_plc', 'simulation'].includes(mode) && collector.status === 'connected'
+                && frameAt > 0 && summaryAt > 0 && now - frameAt < freshnessLimit && now - summaryAt < freshnessLimit;
             return {
                 factoryId,
                 status: fresh ? 'live' : latest ? 'stale' : 'no_data',
@@ -109,8 +129,7 @@ router.get('/live-summaries', async (req, res) => {
                 runningDevices: fresh ? Number(latest.runningDevices || 0) : null,
                 onlineDevices: fresh ? Number(latest.onlineDevices || 0) : null,
                 alarmDevices: fresh ? Number(latest.alarmDevices || 0) : null,
-                totalDevices: fresh ? Number(latest.totalDevices || 0) : null,
-                overallOee: fresh ? Number(latest.overallOee || 0) : null
+                totalDevices: fresh ? Number(latest.totalDevices || 0) : null
             };
         });
         res.json({ timestamp: now, summaries });

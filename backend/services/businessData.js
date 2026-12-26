@@ -74,10 +74,6 @@ function placeholder(type, index) {
     return type === 'postgres' ? `$${index}` : type === 'sqlserver' ? `@p${index}` : '?';
 }
 
-function limitClause(type, limit) {
-    return type === 'sqlserver' ? ` TOP ${boundedLimit(limit)} ` : ` LIMIT ${boundedLimit(limit)}`;
-}
-
 function castIdentifier(column, type) {
     if (type === 'mysql') return `CAST(${column} AS CHAR)`;
     if (type === 'sqlserver') return `CAST(${column} AS VARCHAR(128))`;

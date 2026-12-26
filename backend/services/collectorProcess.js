@@ -2,6 +2,7 @@
 
 const path = require('node:path');
 const { fork } = require('node:child_process');
+const { disconnectedFrame } = require('./pointReadQuality');
 const MAX_MESSAGE_BYTES = 4 * 1024 * 1024;
 const bounded = (value, fallback, min, max) => value !== undefined && value !== null
     && String(value).trim() !== '' && Number.isFinite(Number(value))
@@ -118,14 +119,115 @@ class CollectorProcess {
             return this._rpc('factoryCollection', { factoryId: String(factoryId) });
         });
     }
-    async getPointRuntimeValues(deviceId, points = [], factoryId = '') {
+    _monitorErrorResponse(deviceId, points, error) {
+        const code = error?.code || 'COLLECTOR_UNAVAILABLE';
+        const messages = {
+            POINT_REPLY_LIMIT: '监视查询结果过大，无法判断设备连接状态',
+            POINT_REQUEST_LIMIT: '监视请求数据过大，无法判断设备连接状态',
+            COLLECTOR_BUSY: '采集进程监视队列繁忙，设备连接状态未知',
+            COLLECTOR_TIMEOUT: '监视查询超时，设备连接状态未知',
+            COLLECTOR_UNAVAILABLE: '采集进程未返回监视数据，设备连接状态未知'
+        };
+        const message = messages[code] || messages.COLLECTOR_UNAVAILABLE;
+        const deviceStatus = { deviceId, status: 'error', quality: 'bad', message, monitorUnavailable: true, monitorReasonCode: code };
+        return {
+            deviceStatus,
+            snapshotTimestamp: null,
+            points: points.map(point => ({ ...point, value: null, quality: 'bad', qualityReason: message, lastReadAt: null }))
+        };
+    }
+
+    _compactRequestPoint(point) {
+        return {
+            id: point.id,
+            device_id: point.device_id,
+            name: point.name,
+            category: point.category,
+            value_role: point.value_role,
+            plc_tag: point.plc_tag,
+            data_type: point.data_type,
+            access_type: point.access_type,
+            scale: point.scale,
+            offset: point.offset,
+            expression: point.expression,
+            db_number: point.db_number,
+            db_byte_offset: point.db_byte_offset,
+            bit_offset: point.bit_offset,
+            sample_interval_ms: point.sample_interval_ms,
+            point_kind: point.point_kind,
+            alarm_condition: point.alarm_condition
+        };
+    }
+
+    async getPointRuntimeValues(deviceId, points = [], factoryId = '', options = {}) {
+        const timeoutMs = bounded(options.timeoutMs, 2000, 100, 15000);
+        const compact = options.compact === true;
         try {
-            if (this.processStatus.status !== 'running') throw new Error('Collector unavailable');
-            return await this._rpc('points', { deviceId, points, factoryId }, 2000);
-        } catch {
-            return { deviceStatus: { deviceId, status: 'offline', quality: 'bad' }, snapshotTimestamp: null,
-                points: points.map(point => ({ ...point, value: null, quality: 'bad', lastReadAt: null })) };
+            if (this.processStatus.status !== 'running') {
+                throw Object.assign(new Error('Collector unavailable'), { code: 'COLLECTOR_UNAVAILABLE' });
+            }
+            const requestPoints = compact ? points.map(point => this._compactRequestPoint(point)) : points;
+            const result = await this._rpc('points', { deviceId, points: requestPoints, factoryId, ...(compact ? { compact: true } : {}) }, timeoutMs);
+            if (!compact) return result;
+            const runtimePoints = Array.isArray(result?.points) ? result.points : [];
+            const runtimeById = new Map();
+            for (const runtimePoint of runtimePoints) {
+                if (runtimePoint && runtimePoint.id !== undefined && runtimePoint.id !== null) {
+                    runtimeById.set(String(runtimePoint.id), runtimePoint);
+                }
+            }
+            return {
+                ...result,
+                points: points.map((point, index) => {
+                    const candidate = runtimePoints[index];
+                    const matched = candidate && String(candidate.id) === String(point.id)
+                        ? candidate
+                        : runtimeById.get(String(point.id));
+                    if (!matched) {
+                        return {
+                            ...point,
+                            value: null,
+                            quality: 'bad',
+                            qualityReason: '监视返回点位不匹配',
+                            lastReadAt: null
+                        };
+                    }
+                    return { ...point, ...matched };
+                })
+            };
+        } catch (error) {
+            return this._monitorErrorResponse(deviceId, points, error);
         }
+    }
+
+    // Bounded concurrency + overall request deadline so multi-device point
+    // monitoring cannot stack serial 2s timeouts into a multi-minute hang,
+    // while respecting the parent's 64 in-flight / 8 MiB IPC guardrails.
+    async getDevicesPointRuntimeValues(entries = [], factoryId = '', options = {}) {
+        const maxConcurrency = bounded(options.maxConcurrency, 4, 1, 8);
+        const totalTimeoutMs = bounded(options.totalTimeoutMs, 5000, 200, 30000);
+        const perDeviceTimeoutMs = bounded(options.perDeviceTimeoutMs, 2000, 100, 15000);
+        const deadline = Date.now() + totalTimeoutMs;
+        const results = new Array(entries.length);
+        let cursor = 0;
+        const workerCount = Math.min(maxConcurrency, entries.length);
+        await Promise.all(Array.from({ length: workerCount }, async () => {
+            while (cursor < entries.length) {
+                const index = cursor++;
+                const entry = entries[index];
+                const remaining = deadline - Date.now();
+                if (remaining <= 0) {
+                    results[index] = this._monitorErrorResponse(entry.deviceId, entry.points || [],
+                        Object.assign(new Error('Collector monitoring deadline exceeded'), { code: 'COLLECTOR_TIMEOUT' }));
+                    continue;
+                }
+                results[index] = await this.getPointRuntimeValues(entry.deviceId, entry.points || [], factoryId, {
+                    timeoutMs: Math.min(perDeviceTimeoutMs, remaining),
+                    compact: true
+                });
+            }
+        }));
+        return results;
     }
 
     setSimulationPointValue(point, value, reset = false, factoryId = '') {
@@ -144,11 +246,7 @@ class CollectorProcess {
             this.factories[id] = { ...value, mode: null, plcStatus: this.state.plcStatus,
                 collectorStatus: { ...value.collectorStatus, status, lastFrameAt: null } };
         }
-        const invalid = [...this.snapshots.values()].map(device => ({ ...device,
-            connectionStatusTimestamp: Date.now(),
-            status: { ...device.status, online:false },
-            quality: Object.fromEntries(['analog', 'status', 'digital'].map(group => [group,
-                Object.fromEntries(Object.keys(device[group] || {}).map(key => [key, 'bad']))])) }));
+        const invalid = [...this.snapshots.values()].map(disconnectedFrame);
         this.snapshots.clear();
         this.snapshotBytes = 0;
         this.lastPlcStatus = '';
@@ -165,10 +263,12 @@ class CollectorProcess {
     }
     _rpc(method, payload, timeoutMs = this.startTimeout) {
         const child = this.child;
-        if (!child?.connected || this.pending.size >= 64) return Promise.reject(new Error('Collector unavailable or busy'));
+        if (!child?.connected) return Promise.reject(Object.assign(new Error('Collector unavailable'), { code: 'COLLECTOR_UNAVAILABLE' }));
+        if (this.pending.size >= 64) return Promise.reject(Object.assign(new Error('Collector unavailable or busy'), { code: 'COLLECTOR_BUSY' }));
         const id = ++this.sequence, message = { type: 'request', id, method, payload };
         const bytes = Buffer.byteLength(JSON.stringify(message));
-        if (bytes > MAX_MESSAGE_BYTES || this.pendingBytes + bytes > 8 * 1024 * 1024) return Promise.reject(new Error('Collector request too large or busy'));
+        if (bytes > MAX_MESSAGE_BYTES) return Promise.reject(Object.assign(new Error('Collector request too large'), { code: 'POINT_REQUEST_LIMIT' }));
+        if (this.pendingBytes + bytes > 8 * 1024 * 1024) return Promise.reject(Object.assign(new Error('Collector request too large or busy'), { code: 'COLLECTOR_BUSY' }));
         return new Promise((resolve, reject) => {
             const finish = (error, result) => {
                 const pending = this.pending.get(id);
@@ -177,7 +277,7 @@ class CollectorProcess {
                 this.pendingBytes -= pending.bytes;
                 error ? reject(error) : resolve(result);
             };
-            const timer = setTimeout(() => finish(new Error(`Collector ${method} timed out`)), timeoutMs);
+            const timer = setTimeout(() => finish(Object.assign(new Error(`Collector ${method} timed out`), { code: 'COLLECTOR_TIMEOUT' })), timeoutMs);
             this.pendingBytes += bytes;
             this.pending.set(id, { timer, finish, bytes });
             try { child.send(message, error => { if (error) finish(error); }); }
@@ -211,7 +311,9 @@ class CollectorProcess {
         child.on('message', message => {
             if (this.child !== child || !message) return;
             if (message.type === 'response') {
-                this.pending.get(message.id)?.finish(message.error ? new Error(message.error) : null, message.result);
+                const error = message.error ? new Error(message.error) : null;
+                if (error && message.code) error.code = message.code;
+                this.pending.get(message.id)?.finish(error, message.result);
             } else if (message.type === 'telemetry' && message.status && this.processStatus.status !== 'stopping') {
                 this.state = message.status;
                 this.factories = message.factories || {};

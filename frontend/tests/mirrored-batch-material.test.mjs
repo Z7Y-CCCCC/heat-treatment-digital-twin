@@ -23,6 +23,21 @@ function dom(t){
  document.createElement=()=>({style:{setProperty(){}},querySelectorAll:()=>[],getContext:()=>context})
  return env
 }
+
+test('batch teardown releases each instance buffer, badge and material once even after proxy teardown', async t => {
+ dom(t)
+ const {batchRenderer:batch,deviceModels}=await createBatchedDeviceRenderer(
+   {...info,id:'transfer_cart',metadata:{optimization:{contactShadow:true}}},
+   [definition('a',false),definition('b',false)],{labelConfig:{enabled:false}})
+ const instances=batch.children.filter(node=>node.isInstancedMesh)
+ assert.ok(instances.length>1)
+ const badge=deviceModels[0].connectionBadge3D.mesh
+ const resources=[...instances,badge.geometry,badge.material,instances[0].geometry,instances[0].material]
+ const counts=resources.map(resource=>t.mock.method(resource,'dispose'))
+ deviceModels.forEach(device=>device.dispose())
+ batch.dispose();batch.dispose()
+ assert.deepEqual(counts.map(fn=>fn.mock.callCount()),resources.map(()=>1))
+})
 const signature=()=>{const hash=crypto.createHash('sha256');source.traverse(n=>{if(!n.isMesh)return;for(const a of Object.values(n.geometry.attributes))hash.update(Buffer.from(a.array.buffer,a.array.byteOffset,a.array.byteLength));hash.update(JSON.stringify([n.position.toArray(),n.quaternion.toArray(),n.scale.toArray(),n.material.color?.toArray(),n.material.metalness,n.material.roughness]))});return hash.digest('hex')}
 
 test('actual mirrored multipurpose furnaces retain exact geometry/PBR while renderer-facing parity moves to the draw object',async t=>{
